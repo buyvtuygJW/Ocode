@@ -529,10 +529,10 @@ index 0000000000000000000000000000000000000000..3d6c103a8695421451d4ae88547c38a2
 +})
 diff --git a/.personalize/lifetime-effect.test.mjs b/.personalize/lifetime-effect.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f26a616f5d8089826bf4f9084b307675df45c92
+index 0000000000000000000000000000000000000000..aec7e36a285235dc822333c72dab1445bae623e0
 --- /dev/null
 +++ b/.personalize/lifetime-effect.test.mjs
-@@ -0,0 +1,314 @@
+@@ -0,0 +1,385 @@
 +import assert from "node:assert/strict"
 +import fs from "node:fs"
 +import path from "node:path"
@@ -541,7 +541,7 @@ index 0000000000000000000000000000000000000000..3f26a616f5d8089826bf4f9084b30767
 +import { Lifetime, defaults, duration } from "../packages/util/src/personalize-lifetime.ts"
 +
 +const runtime = await import(process.env.PERSONALIZE_EFFECT ?? "effect")
-+const { Context, Deferred, Effect, Fiber, Layer, Option, Schema } = runtime
++const { Context, Deferred, Effect, Fiber, Layer, Option, Schema, Stream } = runtime
 +
 +// Exercise the actual owned factories with the actual pinned Effect runtime;
 +// only the host services are test doubles. No server or child processes.
@@ -723,6 +723,77 @@ index 0000000000000000000000000000000000000000..3f26a616f5d8089826bf4f9084b30767
 +    active.clear()
 +  })))
 +  assert.equal(unsubscribed, true)
++})
++
++test("SSE uses the subscription stream and retains its lifetime lease", async () => {
++  const Feed = Context.Service()("test/EventFeed")
++  const policy = new Lifetime({ hardMs: 1000, softMs: 100 }, () => 0)
++  let handler, requested, released = 0
++  let events = Stream.make("data: live\n\n")
++  const feed = {
++    subscribe: (types) => Effect.acquireRelease(
++      Effect.sync(() => {
++        requested = types
++        return { id: "stream_test", events }
++      }),
++      () => Effect.sync(() => { released++ }),
++    ),
++  }
++  const dependencies = {
++    effect: runtime,
++    "@opencode/schema/event": { Event: { ID: { create: () => "evt_test" } } },
++    "effect/http": { HttpServerResponse: { stream: (body, options) => ({ body, options }) } },
++    "effect/http-api": { HttpApiBuilder: { group: (_api, _name, make) => make({
++      handleRaw: (_name, callback) => { handler = callback },
++    }) } },
++    "../api": { Api: {} },
++    "../event-feed": { EventFeed: {
++      Service: Feed,
++      frame: (event) => {
++        assert.equal(policy.clients, 1)
++        return `data: ${JSON.stringify(event)}\n\n`
++      },
++    } },
++    "./idle-state": { lifetime: policy },
++  }
++  const { decorate } = load("packages/server/src/personalize/event.ts", dependencies)
++  await Effect.runPromise(decorate({}).EventHandler.pipe(Effect.provideService(Feed, feed)))
++  const response = await Effect.runPromise(handler({ query: { types: ["example"] } }))
++  assert.equal(policy.clients, 0, "the lease starts with stream consumption")
++  const chunks = await Effect.runPromise(response.body.pipe(Stream.runCollect, Effect.timeout("5 seconds")))
++  const text = Array.from(chunks, (chunk) => new TextDecoder().decode(chunk)).join("")
++  assert.deepEqual(requested, ["example"])
++  assert.equal(response.options.contentType, "text/event-stream")
++  assert.equal(text.replaceAll(": heartbeat\n\n", ""), 'data: {"id":"evt_test","type":"server.connected","data":{"stream":"stream_test"}}\n\ndata: live\n\n')
++  assert.equal(policy.clients, 0, "stream completion releases the client lease")
++  assert.equal(released, 1, "stream completion releases the feed subscription")
++
++  events = Stream.never
++  const ongoing = await Effect.runPromise(handler({ query: { types: [] } }))
++  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
++    const connected = yield* Deferred.make()
++    const fiber = yield* ongoing.body.pipe(
++      Stream.runForEach((chunk) => new TextDecoder().decode(chunk).includes("server.connected")
++        ? Deferred.succeed(connected, undefined) : Effect.void),
++      Effect.forkChild,
++    )
++    yield* Deferred.await(connected)
++    assert.equal(policy.clients, 1, "a connected stream protects the service")
++    yield* Fiber.interrupt(fiber)
++  })).pipe(Effect.timeout("5 seconds")))
++  assert.equal(policy.clients, 0, "interruption releases the client lease")
++  assert.equal(released, 2, "interruption releases the feed subscription")
++
++  const source = fs.readFileSync(new URL("../packages/server/src/personalize/event.ts", import.meta.url), "utf8")
++  const old = source.replace("Stream.concat(subscription.events)", "Stream.concat(subscription)")
++  assert.notEqual(old, source, "the regression mutation must apply")
++  const oldHandler = loadSource(old, dependencies, ["decorate"]).decorate({}).EventHandler
++  await Effect.runPromise(oldHandler.pipe(Effect.provideService(Feed, feed)))
++  events = Stream.make("data: live\n\n")
++  const broken = await Effect.runPromise(handler({ query: { types: [] } }))
++  await assert.rejects(Effect.runPromise(broken.body.pipe(Stream.runCollect)), /transform/)
++  assert.equal(policy.clients, 0)
++  assert.equal(released, 3)
 +})
 +
 +test("native commands show warnings, query status, and update without model/tool calls", async () => {
@@ -2978,10 +3049,10 @@ index 0000000000000000000000000000000000000000..1b957c9087140bc6fa4b8ee7c2550c22
 +})
 diff --git a/packages/server/src/personalize/event.ts b/packages/server/src/personalize/event.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7dfcc70e521feb5aa7f00486fc9035a32b113947
+index 0000000000000000000000000000000000000000..0d26773ea67c9f7754c3bc6b067b1fef3d7551c8
 --- /dev/null
 +++ b/packages/server/src/personalize/event.ts
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,53 @@
 +import { Event } from "@opencode/schema/event"
 +import { Effect, Stream } from "effect"
 +import { HttpServerResponse } from "effect/http"
@@ -3004,15 +3075,16 @@ index 0000000000000000000000000000000000000000..7dfcc70e521feb5aa7f00486fc9035a3
 +      const feed = yield* EventFeed.Service
 +      return handlers.handleRaw("event.subscribe", (ctx) =>
 +        Effect.gen(function* () {
-+          const connected = {
-+            id: Event.ID.create(),
-+            type: "server.connected",
-+            data: {},
-+          } as const
 +          const output = Stream.unwrap(
 +            Effect.acquireRelease(Effect.sync(() => lifetime.connect()), (close) => Effect.sync(close)).pipe(
 +              Effect.andThen(feed.subscribe(ctx.query.types)),
-+              Effect.map((live) => Stream.make(EventFeed.frame(connected)).pipe(Stream.concat(live))),
++              Effect.map((subscription) =>
++                Stream.make(EventFeed.frame({
++                  id: Event.ID.create(),
++                  type: "server.connected",
++                  data: { stream: subscription.id },
++                })).pipe(Stream.concat(subscription.events)),
++              ),
 +            ),
 +          )
 +          const heartbeat = Stream.tick("15 seconds").pipe(Stream.map(() => ": heartbeat\n\n"))
