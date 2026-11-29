@@ -4620,10 +4620,10 @@ index 0000000000000000000000000000000000000000..be571dad220619ee911a0b9c726bd4b8
 +})
 diff --git a/.personalize/permission-contract.test.mjs b/.personalize/permission-contract.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d5321748a93b561a0940fd3d0764377398ae8f82
+index 0000000000000000000000000000000000000000..638bc71e37848b8ab9affb8af1fbf26d34c8f6e0
 --- /dev/null
 +++ b/.personalize/permission-contract.test.mjs
-@@ -0,0 +1,798 @@
+@@ -0,0 +1,818 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, existsSync } from "node:fs"
 +import { stripTypeScriptTypes } from "node:module"
@@ -4999,16 +4999,35 @@ index 0000000000000000000000000000000000000000..d5321748a93b561a0940fd3d07643773
 +  assert.equal(policy.policyEditor(value).placeholder, "Unknown=1")
 +  assert.match(policy.policyEditor(value).hint, /Unknown effects may bypass filesystem denies\./)
 +  const script = executableRequest("$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1'\ndotnet run")
-+  assert.deepEqual(policy.choices(script), ["once", "policy", "Unknown=S", "reject"])
-+  assert.equal(policy.policyEditor(script).placeholder, "Unknown=1 / Unknown=S / Whole=SEA")
++  assert.deepEqual(policy.choices(script), ["once", "policy", "reject"])
++  assert.equal(policy.policyEditor(script).placeholder, "Unknown=1 / Unknown=S / Unknown=All / Whole=SEA")
 +  assert.match(policy.policyEditor(script).hint, /Unknown effects may bypass filesystem denies\./)
 +  assert.deepEqual(policy.parsePolicy(" whole=sea ", true), { kind: "unknown", lifetime: "session", scope: "whole" })
 +  assert.equal(policy.policyError("Whole=SEA", true, script), undefined)
++  assert.equal(policy.policyError("Unknown=All", true, script), undefined)
++  assert.ok(policy.policyError("Unknown=All", true, unknown()))
++  assert.ok(policy.policyError("Unknown=All", false, request()))
++  assert.deepEqual(policy.parsePolicy("unknown=ALL", true), { kind: "unknown", lifetime: "session", scope: "all" })
++  for (const draft of ["Unknown=SEA Whole=SEA", "whole=sea  unknown=sea"]) {
++    const controller = createPermissionController(script, { send() { assert.fail("conflicting scopes must not approve") } })
++    controller.open("policy")
++    assert.equal(controller.submitPolicy(draft), false)
++    assert.equal(controller.getState().error, "Fill Unknown= or Whole=, not both.")
++  }
 +  assert.match(policy.policyError("Whole=SEA*", true, script), /no wildcard/)
 +  assert.ok(policy.policyError("Whole=SEA", false, request()))
 +})
 +
 +test("one-shot and exact session unknown policies share one parser and reject wildcards", () => {
++  for (const letters of ["SEA", "SAE", "ESA", "EAS", "ASE", "aSe", "AES"]) {
++    for (const field of ["Unknown", "Whole"]) {
++      assert.deepEqual(policy.parsePolicy(`${field}=${letters}`, true), policy.parsePolicy(`${field}=SEA`, true))
++    }
++  }
++  assert.deepEqual(policy.parsePolicy("Unknown=eS", true), policy.parsePolicy("Unknown=SE", true))
++  for (const invalid of ["Whole=ES", "Whole=EEA", "Unknown=SEEA", "Unknown=AS", "Unknown=SSA", "Whole=EAS*",
++    "Whole=All", "Unknown=A", "Unknown=AL", "Unknown=All*", "Unknown=LAL"])
++    assert.throws(() => policy.parsePolicy(invalid, true))
 +  assert.deepEqual(policy.parsePolicy(" Unknown=1 ", true), { kind: "unknown", lifetime: "once" })
 +  assert.deepEqual(policy.parsePolicy("unknown=s", true), { kind: "unknown", lifetime: "session" })
 +  assert.deepEqual(policy.parsePolicy("Unknown=SE", true), { kind: "unknown", lifetime: "session", scope: "executable" })
@@ -5030,7 +5049,8 @@ index 0000000000000000000000000000000000000000..d5321748a93b561a0940fd3d07643773
 +    assert.equal(controller.getState().stage, policy.policyDraft(text, true) ? "policy" : "permission")
 +    assert.equal(controller.getState().attempt, 0)
 +  }
-+  for (const [draft, expected] of [["Unknown=SEA Whole=", "Unknown=SEA"], ["Unknown= Whole=SEA", "Whole=SEA"]]) {
++  for (const [draft, expected] of [["Unknown=SEA Whole=", "Unknown=SEA"], ["Unknown= Whole=SEA", "Whole=SEA"],
++    ["Unknown= Whole=EAS", "Whole=SEA"], ["Unknown=es Whole=", "Unknown=SE"]]) {
 +    const replies = []
 +    const controller = createPermissionController(value, { send: (reply) => replies.push(reply) })
 +    controller.open("policy")
@@ -5097,7 +5117,7 @@ index 0000000000000000000000000000000000000000..d5321748a93b561a0940fd3d07643773
 +  assert.notEqual(engine.unknownExecutableKey(first, [deny], "executable-all"), key)
 +  assert.match(policy.policyEditor(first).hint, /any arguments/)
 +  assert.ok(policy.policyEditor(first).hint.includes("z:\\PortableGit\\cmd\\git.exe"))
-+  assert.equal(policy.policyEditor(first).placeholder, "Unknown=1 / Unknown=S / Unknown=SE / Unknown=SEA / Whole=SEA")
++  assert.equal(policy.policyEditor(first).placeholder, "Unknown=1 / Unknown=S / Unknown=SE / Unknown=SEA / Unknown=All / Whole=SEA")
 +})
 +
 +test("reserved unknown records are validated and explicit denial wins", () => {
@@ -5247,7 +5267,7 @@ index 0000000000000000000000000000000000000000..d5321748a93b561a0940fd3d07643773
 +  assert.equal(engine.unknownExecutableKey(requestFor(compact), []), undefined)
 +  assert.match(policy.policyError("Unknown=SE", true, requestFor(script)), /literal name or path/)
 +  assert.equal(policy.policyError("Unknown=SEA", true, requestFor(script)), undefined)
-+  assert.equal(policy.policyEditor(requestFor(script)).placeholder, "Unknown=1 / Unknown=S / Unknown=SEA / Whole=SEA")
++  assert.equal(policy.policyEditor(requestFor(script)).placeholder, "Unknown=1 / Unknown=S / Unknown=SEA / Unknown=All / Whole=SEA")
 +  for (const changed of [
 +    script + "\nSet-Content log data", script.replace("ReadToEnd()", "ReadToEnd() > out"),
 +    script.replace("$e.Open()", "$other.Open()"), script.replace("OpenRead(", "OpenWrite("),
@@ -5608,14 +5628,14 @@ index 0000000000000000000000000000000000000000..c5d9e93ad78c6b38584e188b1fe0baac
 +})
 diff --git a/packages/app/src/session/requests/permission-controls.tsx b/packages/app/src/session/requests/permission-controls.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..c5012a9970d720ba35e7da75db7085b081e03379
+index 0000000000000000000000000000000000000000..cd9b4ef89975843eb2b549c361daea88515f9f34
 --- /dev/null
 +++ b/packages/app/src/session/requests/permission-controls.tsx
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,121 @@
 +import { For, Show, createEffect, createMemo } from "solid-js"
 +import { createStore } from "solid-js/store"
 +import type { PermissionDecision, PresenterRequest } from "@opencode/schema/personalize/permission-controller"
-+import { choices, choiceLabel, createPolicyPicker, exactSessionHint, isCommandScope, policyDirectories, policyDraft, policyEditor, policyError, unknownEffectsWarning, unknownPolicyTitle, unknownShell, type Choice } from "@opencode/schema/personalize/permission-policy"
++import { choices, choiceLabel, createPolicyPicker, isCommandScope, policyDirectories, policyDraft, policyEditor, policyError, unknownEffectsWarning, unknownPolicyTitle, unknownShell, type Choice } from "@opencode/schema/personalize/permission-policy"
 +import { Button } from "@opencode/ui/button"
 +import { useLanguage } from "@/runtime/i18n/language"
 +
@@ -5700,7 +5720,6 @@ index 0000000000000000000000000000000000000000..c5012a9970d720ba35e7da75db7085b0
 +        </label>
 +        <Button variant="neutral" disabled={props.responding} onClick={applyPolicy}>{editor().apply}</Button>
 +      </Show>
-+      <Show when={options().includes("Unknown=S")}><span>{exactSessionHint}</span></Show>
 +      <div ref={actions} data-slot="permission-footer-actions" onKeyDown={(event) => {
 +        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
 +        const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"))
@@ -6211,17 +6230,17 @@ index 0000000000000000000000000000000000000000..96b2c751d7e9689b3097691cc8bbcb79
 +}
 diff --git a/packages/core/src/personalize/permission-policy.ts b/packages/core/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..bd81c26a1dd5e60f00dc0b37e2cb202cfd67154c
+index 0000000000000000000000000000000000000000..2f685874f59c70d9824de76cbbdfb6acaf90893a
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-policy.ts
-@@ -0,0 +1,502 @@
+@@ -0,0 +1,516 @@
 +import { createHash } from "node:crypto"
 +import path from "node:path"
 +import { eq } from "drizzle-orm"
 +import { Effect } from "effect"
 +import type { Permission as SchemaPermission } from "@opencode/schema/permission"
 +import type { Reply as PolicyReply, InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
-+import { executablePolicyError, executableScopeError, parsePolicy, readFacts, unknownExecutable, unknownExecutableScope, unknownInvocations, unknownPolicyDirectory, unknownShell, unknownZipRead, type Facts, type UnknownScope } from "@opencode/schema/personalize/permission-policy"
++import { executablePolicyError, executableScopeError, parsePolicy, readFacts, unknownExecutable, unknownExecutableScope, unknownInvocations, unknownPolicyDirectory, unknownRuleError, unknownShell, unknownZipRead, type Facts, type UnknownScope } from "@opencode/schema/personalize/permission-policy"
 +import { wholeCommandPattern } from "./whole-command.js"
 +import { SessionEvent } from "@opencode/schema/session-event"
 +import type { Bus } from "../bus.js"
@@ -6344,8 +6363,18 @@ index 0000000000000000000000000000000000000000..bd81c26a1dd5e60f00dc0b37e2cb202c
 +}
 +
 +function grantKey(input: Request, grants: readonly SessionGrant.Grant[], scope?: UnknownScope) {
++  if (scope === "all") return allShellKey(input, grants)
 +  if (scope === "whole") return wholeGrant(input, grants)?.key
 +  return scope ? unknownExecutableKey(input, grants, scope) : unknownKey(input, grants)
++}
++
++// Used only after unknownKey validates the pending shell request. Deliberately
++// independent of command, shell and cwd, but not of session, machine or denies.
++function allShellKey(input: Pick<Request, "sessionID" | "metadata">, grants: readonly SessionGrant.Grant[]) {
++  return createHash("sha256").update(JSON.stringify([
++    "all-unknown-shell-v1", input.sessionID, input.metadata?.unknownMachine,
++    grants.filter((grant) => grant.effect === "deny").map((grant) => JSON.stringify(grant)).sort(),
++  ])).digest("hex")
 +}
 +
 +/** Reserved grants are validated, and any matching deny/ask wins over allow. */
@@ -6507,7 +6536,11 @@ index 0000000000000000000000000000000000000000..bd81c26a1dd5e60f00dc0b37e2cb202c
 +          }
 +        }
 +      }
++      const all = allShellKey(input, grants)
++      const canCheckRestrictions = !checkCommands || commands.length > 0
++      if (!canCheckRestrictions) restrictionKeys.push(all)
 +      const approval = unknownDecision(rules, [
++        ...(canCheckRestrictions ? [all] : []),
 +        key, ...(executableKey ? [executableKey] : []), ...(allArgumentsKey ? [allArgumentsKey] : []), ...(whole ? [whole.key] : []),
 +      ], restrictionKeys)
 +      if (approval === "deny") return {
@@ -6567,7 +6600,7 @@ index 0000000000000000000000000000000000000000..bd81c26a1dd5e60f00dc0b37e2cb202c
 +        return { type: "unknown", key, lifetime: "once" } satisfies ReplyPlan
 +      const policy = typeof reply === "object" && "policy" in reply ? reply.policy.trim() : undefined
 +      if (reply === "always")
-+        return yield* deps.invalidPolicy("Use Unknown=1, Unknown=S, Unknown=SE, Unknown=SEA, or Whole=SEA; wildcards are not supported.")
++        return yield* deps.invalidPolicy(unknownRuleError)
 +      if (policy !== undefined) {
 +        const parsed = yield* Effect.try({
 +          try: () => parsePolicy(policy, true),
@@ -7341,10 +7374,10 @@ index 0000000000000000000000000000000000000000..655e18271098ee5144a03e5228ad06db
 +})
 diff --git a/packages/core/test/permission/personalize.integration.test.ts b/packages/core/test/permission/personalize.integration.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..a636de8d3d293b30412682d90a68d5769c37f0c3
+index 0000000000000000000000000000000000000000..5c51c2c82d16b5960314a689f8b316173f329ef6
 --- /dev/null
 +++ b/packages/core/test/permission/personalize.integration.test.ts
-@@ -0,0 +1,1234 @@
+@@ -0,0 +1,1260 @@
 +import { expect, test } from "bun:test"
 +import { Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
 +import { Agent } from "@opencode/core/agent"
@@ -7618,7 +7651,7 @@ index 0000000000000000000000000000000000000000..a636de8d3d293b30412682d90a68d576
 +  }),
 +)
 +
-+for (const policy of ["Unknown=S", "Unknown=SE", "Unknown=SEA", "Whole=SEA"]) {
++for (const policy of ["Unknown=S", "Unknown=SE", "Unknown=SEA", "Whole=SEA", "Unknown=All"]) {
 +  it.effect(`${policy} settlements cannot approve the same executable on another machine`, () =>
 +    Effect.gen(function* () {
 +      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
@@ -7712,6 +7745,32 @@ index 0000000000000000000000000000000000000000..a636de8d3d293b30412682d90a68d576
 +  }),
 +)
 +
++it.effect("Unknown=All reuses unknown shell approval only in its session and preserves file and shell checks", () =>
++  Effect.gen(function* () {
++    yield* setup()
++    const child = Session.ID.make("ses_all_child")
++    yield* setup([], child)
++    const { db } = yield* Database.Service
++    yield* db.update(SessionTable).set({ parent_id: Session.ID.make("ses_test") })
++      .where(eq(SessionTable.id, child)).run().pipe(Effect.orDie)
++    const shell = (command: string, cwd: string, interpreter: string) => ({
++      action: "shell", resources: [command], metadata: {
++        filesystemEffects: "unknown", unknownCommand: command, unknownCwd: cwd, unknownShell: interpreter,
++      },
++    })
++    const first = yield* waitForRequest(shell("dotnet run", "/project", "powershell.exe"))
++    yield* first.service.reply({ requestID: first.request.id, reply: { scope: "session", policy: "Unknown=All" } })
++    yield* Fiber.join(first.fiber)
++    const next = shell("git status | sort", "/other", "/bin/bash")
++    expect(yield* first.service.allows(assertion(next))).toBe(true)
++    expect(yield* first.service.allows(assertion({ ...next, sessionID: child }))).toBe(false)
++    expect(yield* first.service.allows(assertion({ action: "edit", operations: ["create"], paths: ["/other/file"], directories: ["/other"] }))).toBe(false)
++    expect(yield* first.service.allows(assertion({ action: "external_directory", resources: ["/other/*"] }))).toBe(false)
++    yield* setRules([{ action: "shell", resource: "sort", effect: "deny" }])
++    expect((yield* first.service.ask(assertion(next))).effect).toBe("deny")
++  }),
++)
++
 +it.effect("Whole=SEA remembers the entire bulk move loop, never a standalone command inside it", () =>
 +  Effect.gen(function* () {
 +    yield* setup()
@@ -7722,7 +7781,7 @@ index 0000000000000000000000000000000000000000..a636de8d3d293b30412682d90a68d576
 +      },
 +    })
 +    const first = yield* waitForRequest(shell(script))
-+    yield* first.service.reply({ requestID: first.request.id, reply: { scope: "session", policy: "Whole=SEA" } })
++    yield* first.service.reply({ requestID: first.request.id, reply: { scope: "session", policy: "Whole=EAS" } })
 +    yield* Fiber.join(first.fiber)
 +    const ask = (command: string, cwd?: string) => first.service.ask(assertion(shell(command, cwd)))
 +    expect((yield* ask(script.replace("'archived'", "'other'"))).effect).toBe("allow")
@@ -8096,7 +8155,7 @@ index 0000000000000000000000000000000000000000..a636de8d3d293b30412682d90a68d576
 +  }),
 +)
 +
-+for (const policy of ["Unknown=S", "Unknown=SE", "Unknown=SEA", "Whole=SEA"] as const) {
++for (const policy of ["Unknown=S", "Unknown=SE", "Unknown=SEA", "Whole=SEA", "Unknown=All"] as const) {
 +  it.effect(`${policy}: failed real Replied publication retains the unapproved prompt for explicit retry`, () =>
 +    Effect.gen(function* () {
 +      yield* setup()
@@ -8398,7 +8457,7 @@ index 0000000000000000000000000000000000000000..a636de8d3d293b30412682d90a68d576
 +  }),
 +)
 +
-+for (const policy of ["Unknown=S", "Unknown=SE", "Unknown=SEA", "Whole=SEA"] as const) {
++for (const policy of ["Unknown=S", "Unknown=SE", "Unknown=SEA", "Whole=SEA", "Unknown=All"] as const) {
 +  it.effect(`${policy}: a failed durable proposal leaves no grant or replayable authorization and requires explicit retry`, () =>
 +    Effect.gen(function* () {
 +      yield* setup()
@@ -9278,10 +9337,10 @@ index 0000000000000000000000000000000000000000..afec6fe554f44c15a8a91984aa664a5f
 +}
 diff --git a/packages/schema/src/personalize/permission-policy.ts b/packages/schema/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b335349414c44769f8126de32a2e74ebc7122ceb
+index 0000000000000000000000000000000000000000..5054b2c3c43b413b60ec00a80acb734f535d8d87
 --- /dev/null
 +++ b/packages/schema/src/personalize/permission-policy.ts
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,289 @@
 +import { parsePermissionShorthand, type FilesystemDecision } from "../permission-shorthand.js"
 +import { executableInvocations, singleExecutableScope } from "./single-executable.js"
 +import { zipEntryRead } from "./zip-entry-read.js"
@@ -9394,16 +9453,30 @@ index 0000000000000000000000000000000000000000..b335349414c44769f8126de32a2e74eb
 +  return singleExecutableScope(metadata.unknownCommand, metadata.unknownShell, metadata.unknownCwd)
 +}
 +
-+export type UnknownScope = "executable" | "executable-all" | "whole"
++export type UnknownScope = "executable" | "executable-all" | "whole" | "all"
++
++export const unknownRuleError = "Use Unknown=1, S, SE, SEA or All, or Whole=SEA; no wildcard."
++
++function orderScopeLetters(rule: string) {
++  return rule.replace(/^(unknown|whole)=([sea]{2,3})$/i, (original, field: string, value: string) => {
++    const letters = value.toUpperCase()
++    const ordered = [..."SEA"].filter((letter) => letters.includes(letter)).join("")
++    return ordered.length === letters.length ? `${field}=${ordered}` : original
++  })
++}
 +
 +/** Shared by backend validation and every permission presenter. */
 +export function parsePolicy(text: string, unknown: boolean):
 +  | { readonly kind: "unknown"; readonly lifetime: "once" | "session"; readonly scope?: UnknownScope }
 +  | { readonly kind: "filesystem"; readonly rules: readonly FilesystemDecision[] } {
-+  if (unknown && /^whole=sea$/i.test(text.trim())) return { kind: "unknown", lifetime: "session", scope: "whole" }
-+  if (unknown && (!text.trim() || /^(?:unknown|whole)(?:\s|=|$)/i.test(text.trim()))) {
-+    const match = /^unknown=(1|s|se|sea)$/i.exec(text.trim())
-+    if (!match) throw new Error("Use Unknown=1, Unknown=S, Unknown=SE, Unknown=SEA, or Whole=SEA; no wildcard.")
++  const rule = unknown ? orderScopeLetters(text.trim()) : text.trim()
++  if (unknown && /^unknown=all$/i.test(rule)) return { kind: "unknown", lifetime: "session", scope: "all" }
++  if (unknown && /^whole=sea$/i.test(rule)) return { kind: "unknown", lifetime: "session", scope: "whole" }
++  if (unknown && (!rule || /^(?:unknown|whole)(?:\s|=|$)/i.test(rule))) {
++    if (/(?:^|\s)unknown=\S+/i.test(text) && /(?:^|\s)whole=\S+/i.test(text))
++      throw new Error("Fill Unknown= or Whole=, not both.")
++    const match = /^unknown=(1|s|se|sea)$/i.exec(rule)
++    if (!match) throw new Error(unknownRuleError)
 +    if (match[1].toLowerCase() === "se") return { kind: "unknown", lifetime: "session", scope: "executable" }
 +    if (match[1].toLowerCase() === "sea") return { kind: "unknown", lifetime: "session", scope: "executable-all" }
 +    return { kind: "unknown", lifetime: match[1].toLowerCase() === "s" ? "session" : "once" }
@@ -9419,8 +9492,9 @@ index 0000000000000000000000000000000000000000..b335349414c44769f8126de32a2e74eb
 +  try {
 +    const parsed = parsePolicy(text, unknown)
 +    if (parsed.kind === "unknown" && parsed.scope && request) {
-+      if (parsed.scope === "whole") {
-+        if (!commandScopes(request).includes("Whole=SEA")) throw new Error("Whole=SEA requires the full shell command, shell and working directory.")
++      if (parsed.scope === "whole" || parsed.scope === "all") {
++        const choice = parsed.scope === "all" ? "Unknown=All" : "Whole=SEA"
++        if (!commandScopes(request).includes(choice)) throw new Error(`${choice} requires the full shell command, shell and working directory.`)
 +        return
 +      }
 +      if (parsed.scope === "executable-all" && unknownZipRead(request)) return
@@ -9447,13 +9521,12 @@ index 0000000000000000000000000000000000000000..b335349414c44769f8126de32a2e74eb
 +    ].includes(reply))
 +}
 +
-+export type CommandScope = "Unknown=S" | "Unknown=SE" | "Unknown=SEA" | "Whole=SEA"
++export type CommandScope = "Unknown=S" | "Unknown=SE" | "Unknown=SEA" | "Unknown=All" | "Whole=SEA"
 +export type Choice = "once" | "session_read" | "policy" | "always" | "reject" | CommandScope
 +export const unknownPolicyTitle = "Unknown command policy"
 +export const unknownEffectsWarning = "Unknown effects may bypass filesystem denies."
-+export const exactSessionHint = "S=Session & Exact"
 +export function isCommandScope(choice: unknown): choice is CommandScope {
-+  return choice === "Unknown=S" || choice === "Unknown=SE" || choice === "Unknown=SEA" || choice === "Whole=SEA"
++  return choice === "Unknown=S" || choice === "Unknown=SE" || choice === "Unknown=SEA" || choice === "Unknown=All" || choice === "Whole=SEA"
 +}
 +function commandScopes(request: RequestLike): CommandScope[] {
 +  const metadata = request.metadata
@@ -9462,7 +9535,7 @@ index 0000000000000000000000000000000000000000..b335349414c44769f8126de32a2e74eb
 +  const scopes: CommandScope[] = ["Unknown=S"]
 +  if (unknownExecutableScope(request)) scopes.push("Unknown=SE")
 +  if (unknownExecutable(request) || unknownZipRead(request)) scopes.push("Unknown=SEA")
-+  return [...scopes, "Whole=SEA"]
++  return [...scopes, "Unknown=All", "Whole=SEA"]
 +}
 +const filesystemEditor = {
 +  title: "Session CRUD policy",
@@ -9474,10 +9547,7 @@ index 0000000000000000000000000000000000000000..b335349414c44769f8126de32a2e74eb
 +} as const
 +
 +export function choices(request: RequestLike): readonly Choice[] {
-+  if (unknownShell(request)) {
-+    const exact = commandScopes(request).includes("Unknown=S")
-+    return exact ? ["once", "policy", "Unknown=S", "reject"] : ["once", "policy", "reject"]
-+  }
++  if (unknownShell(request)) return ["once", "policy", "reject"]
 +  const facts = readFacts(request)
 +  const policy = facts !== undefined && (!!facts.directories?.length || request.action === "external_directory")
 +  return [
@@ -9535,13 +9605,16 @@ index 0000000000000000000000000000000000000000..b335349414c44769f8126de32a2e74eb
 +    hints.push("Unknown=SEA: reuse this ZIP entry read. File permissions apply to each archive.")
 +  }
 +  if (scopes.includes("Whole=SEA")) hints.push("Whole=SEA: whole script pattern.")
++  if (scopes.includes("Unknown=All")) hints.push("Unknown=All: any shell command with unknown file effects, this session.")
 +  const initial = scopes.includes("Whole=SEA") ? "Unknown= Whole=" : "Unknown="
 +  return { title: unknownPolicyTitle, apply: "Apply command policy", initial, presets: modes, placeholder: modes.join(" / "), hint: hints.join(" ") }
 +}
 +
 +/** Only the editor accepts blank slots. The backend still receives one validated rule. */
 +export function policyDraft(text: string, unknown: boolean) {
-+  return unknown ? text.trim().split(/\s+/).filter((word) => !/^(unknown|whole)=$/i.test(word)).join(" ") : text.trim()
++  if (!unknown) return text.trim()
++  const rule = text.trim().split(/\s+/).filter((word) => !/^(unknown|whole)=$/i.test(word)).join(" ")
++  return orderScopeLetters(rule)
 +}
 +
 +/** Only cycle an untouched template or the last keyboard selection. */
@@ -9823,17 +9896,18 @@ index 0000000000000000000000000000000000000000..963785423c1a2b8533400b56d6ff78b2
 +)
 diff --git a/packages/tui/src/personalize/mini-permission-controls.tsx b/packages/tui/src/personalize/mini-permission-controls.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..7bd782d5bddd715b1fd1b9fb0b745eb094016fab
+index 0000000000000000000000000000000000000000..11f78d43cb2cc8a7da0fa983177f565e06f1fddd
 --- /dev/null
 +++ b/packages/tui/src/personalize/mini-permission-controls.tsx
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,216 @@
 +/** @jsxImportSource @opentui/solid */
 +import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 +import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 +import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 +import { createPermissionController } from "@opencode/schema/personalize/permission-controller"
-+import { exactSessionHint, policyDirectories, policyEditor, readFacts, unknownEffectsWarning, unknownPolicyTitle, unknownShell } from "@opencode/schema/personalize/permission-policy"
++import { policyDirectories, policyEditor, readFacts, unknownEffectsWarning, unknownPolicyTitle, unknownShell } from "@opencode/schema/personalize/permission-policy"
 +import { createPolicyInput } from "./policy-input"
++import { CommandPreview } from "./command-preview"
 +import { createPermissionBodyState, permissionCancel, permissionEscape, permissionHover, permissionLabel,
 +  permissionOptions, permissionReject, permissionRun, permissionShift, type PermissionOption, type PermissionReply } from "./mini-permission"
 +import type { MiniPermissionRequest } from "../mini/types"
@@ -9998,8 +10072,9 @@ index 0000000000000000000000000000000000000000..7bd782d5bddd715b1fd1b9fb0b745eb0
 +          </box>
 +        </box>
 +      }>
-+         {input.children}
-+         <Show when={opts().includes("Unknown=S")}><text fg={props.theme.muted} flexShrink={0}>{exactSessionHint}</text></Show>
++        <Show when={stage() === "permission"} fallback={input.children}>
++          <CommandPreview request={props.request} fg={props.theme.text} muted={props.theme.muted}>{input.children}</CommandPreview>
++        </Show>
 +        <box width="100%" flexDirection={inline() ? "row" : "column"} justifyContent="space-between"
 +          gap={compact() ? 0 : 1} paddingLeft={compact() ? 0 : 2} paddingRight={compact() ? 0 : 3}
 +          paddingTop={compact() ? 0 : 1} paddingBottom={compact() ? 0 : 1} flexShrink={0} backgroundColor={props.theme.pane}>
@@ -10122,16 +10197,17 @@ index 0000000000000000000000000000000000000000..0d4c04d71d55e36909c2df62a187c932
 +}
 diff --git a/packages/tui/src/personalize/permission-view.tsx b/packages/tui/src/personalize/permission-view.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..09c94bbb3267f060225db6baabf20e7d23aa6e41
+index 0000000000000000000000000000000000000000..d9930ba4bcd55df963f8e4113d971d16f333f875
 --- /dev/null
 +++ b/packages/tui/src/personalize/permission-view.tsx
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,155 @@
 +import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 +import type { TextareaRenderable } from "@opentui/core"
 +import type { PermissionRequest } from "@opencode/client"
 +import { createPermissionController } from "@opencode/schema/personalize/permission-controller"
-+import { choiceLabel, choices, exactSessionHint, isCommandScope, policyDirectories, policyEditor, readFacts, unknownEffectsWarning, unknownPolicyTitle, unknownShell } from "@opencode/schema/personalize/permission-policy"
++import { choiceLabel, choices, isCommandScope, policyDirectories, policyEditor, readFacts, unknownEffectsWarning, unknownPolicyTitle, unknownShell } from "@opencode/schema/personalize/permission-policy"
 +import { createPolicyInput } from "./policy-input"
++import { CommandPreview } from "./command-preview"
 +import { useData } from "../context/data"
 +import { usePathFormatter } from "../context/path-format"
 +import { useTheme } from "../context/theme"
@@ -10217,13 +10293,15 @@ index 0000000000000000000000000000000000000000..09c94bbb3267f060225db6baabf20e7d
 +          </Show>
 +          <For each={policyDirectories(props.request)}>{(directory) => <text fg={theme.text.base}>{directory}</text>}</For>
 +        </box>}
-+        body={(option) => <><Show when={option === "always"} fallback={input.body()}>
++        body={(option) => <Show when={option === "always"} fallback={
++          <CommandPreview request={props.request} fg={theme.text.base} muted={theme.text.muted}>{input.body()}</CommandPreview>
++        }>
 +          <box paddingLeft={1} gap={1}>
 +            <For each={permissionAlwaysLines(props.request)}>
 +              {(line, index) => <text fg={index() === 0 ? theme.text.muted : theme.text.base}>{line}</text>}
 +            </For>
 +          </box>
-+        </Show><Show when={choices(props.request).includes("Unknown=S")}><text flexShrink={0} fg={theme.text.muted}>{exactSessionHint}</text></Show></>}
++        </Show>}
 +        options={Object.fromEntries(choices(props.request).map((choice) =>
 +          [choice, choiceLabel(choice, unknown(), permissionOptionLabel)]))}
 +        onSelect={(option) => {
@@ -10280,7 +10358,7 @@ index 0000000000000000000000000000000000000000..09c94bbb3267f060225db6baabf20e7d
 +}
 diff --git a/packages/tui/test/personalize-mini-permission.test.ts b/packages/tui/test/personalize-mini-permission.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..677d8f64ec59ad9487ca423aa0aafd5627f9fee9
+index 0000000000000000000000000000000000000000..41ef2c806a00b84bec9048603b654d6b7ca99fd7
 --- /dev/null
 +++ b/packages/tui/test/personalize-mini-permission.test.ts
 @@ -0,0 +1,62 @@
@@ -10314,8 +10392,8 @@ index 0000000000000000000000000000000000000000..677d8f64ec59ad9487ca423aa0aafd56
 +test("Mini unknown choices and command editor never turn navigation into approval", () => {
 +  const initial = policy.createPermissionBodyState(request)
 +  const options = policy.permissionOptions("permission", request)
-+  expect(options).toEqual(["once", "policy", "Unknown=S", "reject"])
-+  expect(options.map((option) => policy.permissionLabel(option, true))).toEqual(["=1", "Custom", "=S", "=Deny"])
++  expect(options).toEqual(["once", "policy", "reject"])
++  expect(options.map((option) => policy.permissionLabel(option, true))).toEqual(["=1", "Custom", "=Deny"])
 +  for (const scope of ["Unknown=S", "Unknown=SE", "Unknown=SEA", "Whole=SEA"] as const) {
 +    expect(policy.permissionRun(initial, request.id, scope).reply?.decision).toEqual({ scope: "session", policy: scope })
 +  }
@@ -10348,10 +10426,10 @@ index 0000000000000000000000000000000000000000..677d8f64ec59ad9487ca423aa0aafd56
 +})
 diff --git a/packages/tui/test/personalize-permission-render.test.tsx b/packages/tui/test/personalize-permission-render.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..0c18c30fb3500167e96202828d1de79bc19a3a73
+index 0000000000000000000000000000000000000000..742100f188ea017bdd692ab428cc0d2e25d4c102
 --- /dev/null
 +++ b/packages/tui/test/personalize-permission-render.test.tsx
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,339 @@
 +/** @jsxImportSource @opentui/solid */
 +import { expect, test } from "bun:test"
 +import { testRender } from "@opentui/solid"
@@ -10471,8 +10549,8 @@ index 0000000000000000000000000000000000000000..0c18c30fb3500167e96202828d1de79b
 +      expect(await view.frame()).toContain("=Deny")
 +      await clickText("Custom", 2)
 +      await clickText(initial, initial.length)
-+      await view.type("SEA")
-+      expect(view.app.renderer.currentFocusedEditor?.plainText).toBe("Unknown= Whole=SEA")
++      await view.type("EAS")
++      expect(view.app.renderer.currentFocusedEditor?.plainText).toBe("Unknown= Whole=EAS")
 +      await view.enter()
 +      await view.app.waitFor(() => view.sent.length === 1)
 +      expect(view.sent[0]!.decision).toEqual({ scope: "session", policy: "Whole=SEA" })
@@ -10487,11 +10565,12 @@ index 0000000000000000000000000000000000000000..0c18c30fb3500167e96202828d1de79b
 +      "$env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE='1'",
 +      "$env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH='false'",
 +      "$env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'",
-+      "dotnet run --project tests\\WindowsProcessEvidence",
++      "dotnet run --project tests\\Part48Scale --no-restore",
 +    ].join("\n")
 +    try {
 +      for (const [id, direction, label, decision] of [
-+        ["per_exact", "right", "=S", { scope: "session", policy: "Unknown=S" }],
++        ["per_exact", "right", "Custom", { scope: "session", policy: "Unknown=S" }],
++        ["per_all", "right", "Custom", { scope: "session", policy: "Unknown=All" }],
 +        ["per_whole", "right", "Custom", { scope: "session", policy: "Whole=SEA" }],
 +        ["per_deny", "left", "=Deny", "reject"],
 +      ] as const) {
@@ -10501,19 +10580,31 @@ index 0000000000000000000000000000000000000000..0c18c30fb3500167e96202828d1de79b
 +        expect(initial).toContain("Unknown command policy")
 +        expect(initial).toContain("Unknown effects may bypass filesystem denies.")
 +        expect(initial).not.toMatch(/CRUD|Allow \(SE/)
-+        expect(initial).toMatch(/S=Session & Exact[\s\S]*=1\s+Custom\s+=S\s+=Deny/)
++        expect(initial).toMatch(/=1\s+Custom\s+=Deny/)
++        expect(initial).not.toMatch(/S=Session & Exact|\s=S\s/)
 +        expect(initial).not.toContain("Whole=SEA")
++        expect(initial).toContain("dotnet run --project tests\\Part48Scale --no-restore")
++        expect(initial).toContain("3 environment settings")
++        expect(initial).not.toContain("DOTNET_SKIP_FIRST_TIME_EXPERIENCE")
++        view.app.mockInput.pressKey("v")
++        const expanded = await view.frame()
++        expect(expanded).toContain(script.split("\n")[0]!)
++        expect(expanded).toContain(script.split("\n").at(-1)!)
++        view.app.mockInput.pressKey("v")
++        expect(await view.frame()).not.toContain("DOTNET_SKIP_FIRST_TIME_EXPERIENCE")
 +        const focused = view.buttonColor("=1")
 +        expect(view.buttonColor(label)).not.toEqual(focused)
 +        const before = view.sent.length
 +        view.app.mockInput.pressArrow(direction)
-+        if (id === "per_exact") view.app.mockInput.pressArrow(direction)
 +        await view.frame()
 +        expect(view.buttonColor(label)).toEqual(focused)
 +        expect(view.buttonColor("=1")).not.toEqual(focused)
 +        expect(view.sent.length).toBe(before)
 +        await view.enter()
-+        if (id === "per_whole") {
++        if (id === "per_exact" || id === "per_all") {
++          await view.type(id === "per_all" ? "All" : "S")
++          await view.enter()
++        } else if (id === "per_whole") {
 +          view.app.mockInput.pressArrow("left")
 +          view.app.mockInput.pressArrow("right")
 +          view.app.mockInput.pressArrow("left")
@@ -10601,7 +10692,7 @@ index 0000000000000000000000000000000000000000..0c18c30fb3500167e96202828d1de79b
 +    const view = await mount(surface, state.path)
 +    try {
 +      const initial = await view.frame()
-+      for (const label of ["=1", "Custom", "=S", "=Deny", "Unknown command policy"]) expect(initial).toContain(label)
++      for (const label of ["=1", "Custom", "=Deny", "Unknown command policy"]) expect(initial).toContain(label)
 +      expect(initial).not.toContain("CRUD")
 +      expect(initial).not.toContain("Always allow")
 +      await view.policy()
@@ -12946,6 +13037,60 @@ index 0000000000000000000000000000000000000000..3d00c2fb2fdb323d65b216facdb95a1a
 +    input.cursorOffset = initial ? "Unknown=".length : 0
 +    setTarget(input)
 +  }
++}
+diff --git a/packages/tui/src/personalize/command-preview.tsx b/packages/tui/src/personalize/command-preview.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..9fd92c6df2b4f6ac9b6c5cdb95788b9130168c35
+--- /dev/null
++++ b/packages/tui/src/personalize/command-preview.tsx
+@@ -0,0 +1,48 @@
++/** @jsxImportSource @opentui/solid */
++import type { ColorInput, ScrollBoxRenderable } from "@opentui/core"
++import { useKeyboard } from "@opentui/solid"
++import { createMemo, createSignal, Show, type JSX } from "solid-js"
++import type { RequestLike } from "@opencode/schema/personalize/permission-policy"
++
++function preview(request: RequestLike) {
++  const command = request.metadata?.unknownCommand
++  const shell = request.metadata?.unknownShell
++  if (request.action !== "shell" || typeof command !== "string" || typeof shell !== "string" ||
++    !/(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i.test(shell)) return
++  const lines = command.split(/\r?\n/)
++  // Fold only complete literal assignments. Never remove a pipeline, expansion,
++  // second statement or redirection on the strength of an "$env:" prefix.
++  const literal = /^[ \t]*\$env:[a-z_][a-z0-9_]*[ \t]*=[ \t]*(?:'[a-z0-9 ._/-]*'|"[a-z0-9 ._/-]*"|\d+)[ \t]*$/i
++  const count = lines.findIndex((line) => !literal.test(line))
++  if (count < 1) return
++  const body = lines.slice(count).join("\n")
++  if (body.trim()) return { command, body, count }
++}
++
++export function CommandPreview(props: { request: RequestLike; fg: ColorInput; muted: ColorInput; children: JSX.Element }) {
++  const summary = createMemo(() => preview(props.request))
++  return <Show when={summary()} keyed fallback={props.children}>{(item) => {
++    const [expanded, setExpanded] = createSignal(false)
++    let scroll: ScrollBoxRenderable | undefined
++    const toggle = () => {
++      setExpanded((value) => !value)
++      scroll?.scrollTo(0)
++    }
++    useKeyboard((event) => {
++      if (event.ctrl || event.meta || event.shift) return
++      if (event.name === "v") toggle()
++      else if (event.name === "pageup" || event.name === "pagedown")
++        scroll?.scrollBy(event.name === "pageup" ? -1 : 1, "viewport")
++      else return
++      event.preventDefault()
++    })
++    return <box flexDirection="column" flexGrow={1} minHeight={0} paddingLeft={1}>
++      <scrollbox ref={(value) => { scroll = value }} flexGrow={1} minHeight={0}>
++        <text fg={props.fg} wrapMode="word">{expanded() ? item.command : item.body}</text>
++      </scrollbox>
++      <text fg={props.muted} flexShrink={0} onMouseUp={toggle}>
++        {`${item.count} environment ${item.count === 1 ? "setting" : "settings"} · v: ${expanded() ? "command preview" : "full script"}`}
++      </text>
++    </box>
++  }}</Show>
 +}
 diff --git a/packages/app/src/session/requests/permission-machine.node.test.mjs b/packages/app/src/session/requests/permission-machine.node.test.mjs
 new file mode 100644
