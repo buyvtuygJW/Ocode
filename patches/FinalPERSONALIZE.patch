@@ -4620,10 +4620,10 @@ index 0000000000000000000000000000000000000000..be571dad220619ee911a0b9c726bd4b8
 +})
 diff --git a/.personalize/permission-contract.test.mjs b/.personalize/permission-contract.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..638bc71e37848b8ab9affb8af1fbf26d34c8f6e0
+index 0000000000000000000000000000000000000000..7ad530b18a33e51d51e8a6de2268d581fb29b6db
 --- /dev/null
 +++ b/.personalize/permission-contract.test.mjs
-@@ -0,0 +1,818 @@
+@@ -0,0 +1,839 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, existsSync } from "node:fs"
 +import { stripTypeScriptTypes } from "node:module"
@@ -4700,6 +4700,27 @@ index 0000000000000000000000000000000000000000..638bc71e37848b8ab9affb8af1fbf26d
 +  return { promise, resolve, reject }
 +}
 +const flush = async () => { await Promise.resolve(); await Promise.resolve() }
++
++test("CRUD requires every path and operation", () => {
++  const a = "D:/project/a", b = "D:/project/b"
++  const input = request({ action: "edit", operations: ["create", "update"], paths: [`${a}/new`, `${b}/new`] })
++  const grant = (directory, operation, effect = "allow") => ({
++    directory, operation, effect, scope: "selected", lifetime: "session", recursive: true,
++  })
++  const complete = [grant(a, "create"), grant(a, "update"), grant(b, "create"), grant(b, "update")]
++  assert.equal(grants.coverage([], request()), undefined)
++  assert.equal(grants.coverage([], input), "uncovered")
++  assert.equal(grants.coverage(complete, input), "allow")
++  for (const omitted of complete) {
++    const partial = complete.filter((rule) => rule !== omitted)
++    assert.equal(grants.coverage(partial, input), "uncovered")
++    const restricted = [...partial, grant(b, "update", "ask")]
++    assert.equal(grants.coverage(restricted, input), "ask")
++    restricted.push(grant(a, "create", "deny"))
++    assert.equal(grants.coverage(restricted, input), "deny")
++    assert.equal(grants.coverage(restricted.reverse(), input), "deny")
++  }
++})
 +
 +test("read metadata never stats a cold environment before approval", async () => {
 +  const { Effect } = await import(process.env.PERSONALIZE_EFFECT ?? "effect")
@@ -5755,10 +5776,10 @@ index 0000000000000000000000000000000000000000..cd9b4ef89975843eb2b549c361daea88
 +}
 diff --git a/packages/core/src/permission/session-grant.ts b/packages/core/src/permission/session-grant.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f5f94849f06f6b2ab04b1af3e68cac369c8df436
+index 0000000000000000000000000000000000000000..072583eb575c64a606ccf43f85c9075688005197
 --- /dev/null
 +++ b/packages/core/src/permission/session-grant.ts
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,168 @@
 +export * as SessionGrant from "./session-grant.js"
 +
 +import path from "node:path"
@@ -5827,47 +5848,66 @@ index 0000000000000000000000000000000000000000..f5f94849f06f6b2ab04b1af3e68cac36
 +  return (/^[a-z]:[\\/]/i.test(directory) || directory.startsWith("\\\\") || directory.startsWith("//")
 +    ? path.win32.dirname(directory) : path.posix.dirname(directory)).replaceAll("\\", "/")
 +}
-+export function needs(input: Input) {
++function filesystemFacts(input: Input) {
++  if (!["external_directory", "read", "edit", "glob", "grep", "list"].includes(input.action)) return
 +  const facts = readFacts(input)
-+  if (!["external_directory", "read", "edit", "glob", "grep", "list"].includes(input.action) || !facts) return false
-+  return input.action === "external_directory" || input.action === "edit" ||
-+    facts.operations.every((operation) => operation === "read")
++  if (facts && (input.action === "external_directory" || input.action === "edit" ||
++    facts.operations.every((operation) => operation === "read"))) return facts
 +}
-+function matches(grant: Grant, input: Input, target: string) {
-+  if (grant.machine !== readFacts(input)?.machine) return false
++export function needs(input: Input) {
++  return filesystemFacts(input) !== undefined
++}
++/** A legacy local read is unambiguous. Legacy "edit" cannot distinguish C/U/D. */
++export function projectAction(input: Input) {
++  const facts = filesystemFacts(input)
++  if (!facts) return
++  if (input.action === "read" && !facts.machine) return "read"
++  return `__opencode_crud_always_v1:${JSON.stringify([input.action, facts.machine ?? null, [...facts.operations].sort()])}`
++}
++function matches(grant: Grant, target: string, recursiveRead: boolean, listing: boolean) {
 +  if (grant.scope === "parent-list")
-+    return input.metadata?.filesystemReadScope !== "recursive" &&
-+      readFacts(input)?.access === "listing" && normalize(target) === normalize(parent(grant.directory))
++    return !recursiveRead && listing && normalize(target) === normalize(parent(grant.directory))
 +  // Search leaves inspect descendants, not just their root. Narrow allows cannot
 +  // authorize that traversal, and nested denies/asks still constrain it.
-+  if (input.metadata?.filesystemReadScope === "recursive") {
++  if (recursiveRead) {
 +    if (grant.effect === "allow") return grant.recursive && contains(grant.directory, target)
 +    if (contains(target, grant.directory)) return true
 +  }
 +  return grant.recursive ? contains(grant.directory, target) : normalize(grant.directory) === normalize(target) ||
 +    normalize(parent(target)) === normalize(grant.directory)
 +}
++export function coverage(grants: readonly Grant[], input: Input): Permission.Effect | "uncovered" | undefined {
++  const facts = filesystemFacts(input)
++  if (!facts) return
++  if (!grants.length) return "uncovered"
++  const recursiveRead = input.metadata?.filesystemReadScope === "recursive"
++  let result: Permission.Effect | "uncovered" = "allow"
++  for (const operation of facts.operations) {
++    for (const target of facts.paths) {
++      let covered = false
++      for (const grant of grants) {
++        if (grant.operation !== operation || grant.machine !== facts.machine ||
++          !matches(grant, target, recursiveRead, facts.access === "listing")) continue
++        if (grant.effect === "deny") return "deny"
++        if (grant.effect === "ask") result = "ask"
++        covered = true
++      }
++      if (!covered && result === "allow") result = "uncovered"
++    }
++  }
++  return result
++}
 +export function decision(grants: readonly Grant[], input: Input): Permission.Effect | undefined {
-+  if (!needs(input)) return
-+  const facts = readFacts(input)!
-+  const effects = facts.operations.flatMap((operation) => facts.paths.map((target) => {
-+    const candidates = grants.filter((grant) => grant.operation === operation && matches(grant, input, target))
-+    if (candidates.some((grant) => grant.effect === "deny")) return "deny"
-+    if (candidates.some((grant) => grant.effect === "ask")) return "explicit-ask"
-+    if (candidates.some((grant) => grant.effect === "allow")) return "allow"
-+    return "ask"
-+  }))
-+  if (effects.includes("deny")) return "deny"
-+  if (effects.includes("explicit-ask")) return "ask"
-+  if (effects.every((effect) => effect === "allow")) return "allow"
++  const result = coverage(grants, input)
++  return result === "uncovered" ? undefined : result
 +}
 +export function unknownEffectsDenied(grants: readonly Grant[], input: Input) {
 +  return input.metadata?.filesystemEffects === "unknown" && grants.some((grant) => grant.effect === "deny")
 +}
 +/** Selected resources are precisely the displayed directories, never save patterns. */
 +export function directories(input: RequestLike): string[] | undefined {
-+  if (!needs(input)) return
-+  const facts = readFacts(input)!
++  const facts = filesystemFacts(input)
++  if (!facts) return
 +  if (!facts.directories && (input.action !== "external_directory" || !input.resources.length ||
 +    !input.resources.every((resource) => resource.endsWith("/*")))) return
 +  const result = facts.directories ? [...facts.directories] : input.resources.map((resource) => resource.slice(0, -2))
@@ -6157,10 +6197,10 @@ index 0000000000000000000000000000000000000000..ed86bfd977d4ee8acaca3259f0a80b2b
 +}
 diff --git a/packages/core/src/personalize/permission-hook.ts b/packages/core/src/personalize/permission-hook.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c4791d801bb9c450316b32980fed261e654d5a31
+index 0000000000000000000000000000000000000000..d5ec1096f42af180f549fd534d60f96c5f407186
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-hook.ts
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,16 @@
 +import { Context } from "effect"
 +import type { Permission } from "../permission.js"
 +
@@ -6173,12 +6213,16 @@ index 0000000000000000000000000000000000000000..c4791d801bb9c450316b32980fed261e
 +export const CurrentPermission = Context.Reference<Invocation | undefined>("@personalize/PermissionInvocation", {
 +  defaultValue: () => undefined,
 +})
++
++export const ProjectApprovalAction = Context.Reference<string | undefined>("@personalize/ProjectApprovalAction", {
++  defaultValue: () => undefined,
++})
 diff --git a/packages/core/src/personalize/permission-node.ts b/packages/core/src/personalize/permission-node.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..96b2c751d7e9689b3097691cc8bbcb7945d029a9
+index 0000000000000000000000000000000000000000..6359a96a04f601d590d4cc08e31e5d6b7cc9502b
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-node.ts
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,56 @@
 +import { Context, Effect, Layer } from "effect"
 +import type { makeLocationNode } from "@opencode/util/effect/app-node"
 +import type { Permission } from "../permission.js"
@@ -6186,7 +6230,8 @@ index 0000000000000000000000000000000000000000..96b2c751d7e9689b3097691cc8bbcb79
 +import type { Location } from "../location.js"
 +import type { Agent } from "../agent.js"
 +import type { SessionStore } from "../session/store.js"
-+import type { PermissionSaved } from "../permission/saved.js"
++import { PermissionSaved } from "../permission/saved.js"
++import { ProjectApprovalAction } from "./permission-hook.js"
 +import type { PluginHooks } from "../plugin/hooks.js"
 +import { Database } from "../database/database.js"
 +
@@ -6214,8 +6259,14 @@ index 0000000000000000000000000000000000000000..96b2c751d7e9689b3097691cc8bbcb79
 +}) {
 +  const layer = Layer.unwrap(Effect.gen(function* () {
 +    const { db } = yield* Database.Service
++    const saved = yield* PermissionSaved.Service
 +    const binding: Binding = { db }
 +    return input.layer.pipe(
++      Layer.provide(Layer.succeed(PermissionSaved.Service, {
++        ...saved,
++        add: (value) => Effect.flatMap(ProjectApprovalAction, (action) =>
++          saved.add(action === undefined ? value : { ...value, action })),
++      })),
 +      Layer.provide(Layer.succeed(PermissionBinding, binding)),
 +      Layer.flatMap((context) => Layer.effect(input.service, Effect.suspend(() => {
 +        if (!binding.connect) return Effect.die(new Error("Permission runtime was not connected"))
@@ -6230,10 +6281,10 @@ index 0000000000000000000000000000000000000000..96b2c751d7e9689b3097691cc8bbcb79
 +}
 diff --git a/packages/core/src/personalize/permission-policy.ts b/packages/core/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..2f685874f59c70d9824de76cbbdfb6acaf90893a
+index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b255073d956
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-policy.ts
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,531 @@
 +import { createHash } from "node:crypto"
 +import path from "node:path"
 +import { eq } from "drizzle-orm"
@@ -6410,6 +6461,14 @@ index 0000000000000000000000000000000000000000..2f685874f59c70d9824de76cbbdfb6ac
 +  return [...previous, { action: UNKNOWN_ACTION, resource: key, effect: "allow" }]
 +}
 +
++function projectApproved(saved: PermissionPolicy.Policy, input: Input) {
++  const action = SessionGrant.projectAction(input)
++  return action !== undefined && input.resources.length > 0 && input.resources.every((resource) => {
++    const rule = PermissionPolicy.evaluate(saved, action, resource)
++    return rule.action === action && rule.effect === "allow"
++  })
++}
++
 +export function makePermissionPolicy(deps: Dependencies) {
 +  const onceListings: { sessionID: SessionSchema.ID; grant: SessionGrant.Grant }[] = []
 +
@@ -6554,20 +6613,27 @@ index 0000000000000000000000000000000000000000..2f685874f59c70d9824de76cbbdfb6ac
 +    }
 +    if (SessionGrant.unknownEffectsDenied(grants, input))
 +      return { effect: "deny", policy: base, message: "This tool has unknown local filesystem effects which cannot be mediated under this conversation's explicit filesystem denies." } satisfies Decision
-+    const decision = SessionGrant.decision([...grants, ...selected], input)
++    const decision = SessionGrant.coverage(selected.length ? [...grants, ...selected] : grants, input)
 +    if (decision === "deny") return {
 +      effect: "deny", policy: base,
 +      message: `Conversation filesystem policy denies ${input.operations?.join("/")} at ${input.paths?.join(", ")}.`,
 +    } satisfies Decision
-+    const entitlement = entitlements.find((item) => item.sessionID === input.sessionID &&
++    const entitlement = decision === "uncovered" && entitlements.find((item) => item.sessionID === input.sessionID &&
 +      SessionGrant.decision([item.grant], input) === "allow")
-+    const effective = PermissionPolicy.fallback(base, yield* deps.savedPolicy())
-+    const stockEffect = PermissionPolicy.evaluateAll(effective, input.action, input.resources)
-+    const effect: EffectValue = decision === "ask" ? "ask" : decision === "allow" || entitlement
-+      ? "allow" : stockEffect
++    const saved = decision === undefined || (decision === "uncovered" && !entitlement)
++      ? yield* deps.savedPolicy() : PermissionPolicy.empty
++    const effective = decision === undefined ? PermissionPolicy.fallback(base, saved) : base
++    const effect: EffectValue = decision === "uncovered" ? (entitlement || projectApproved(saved, input) ? "allow" : "ask")
++      : decision ?? PermissionPolicy.evaluateAll(effective, input.action, input.resources)
 +    const event = yield* deps.evaluateEvent(input, effect, sourceIsRow)
 +    const unattended = yield* deps.unattended()
-+    if (consume && event.effect === "allow" && decision !== "allow" && entitlement && input.action !== "external_directory") {
++    if (decision !== undefined && effect === "ask") {
++      if (unattended !== undefined) return {
++        effect: "deny", policy: effective, message: event.message ?? "Filesystem access requires interactive CRUD approval.",
++      } satisfies Decision
++      return { effect: event.effect === "deny" ? "deny" : "ask", message: event.message, policy: effective } satisfies Decision
++    }
++    if (consume && event.effect === "allow" && entitlement && input.action !== "external_directory") {
 +      const index = entitlements.indexOf(entitlement)
 +      if (index === -1) return { effect: "ask", policy: effective } satisfies Decision
 +      entitlements.splice(index, 1)
@@ -6575,7 +6641,7 @@ index 0000000000000000000000000000000000000000..2f685874f59c70d9824de76cbbdfb6ac
 +    if (event.effect !== "ask" || unattended === undefined)
 +      return { effect: event.effect, message: event.message, policy: effective } satisfies Decision
 +    // A hook (or owned policy) which downgraded allow must not inherit it again.
-+    const settled = effect === "ask" && decision !== "ask"
++    const settled = effect === "ask"
 +      ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
 +    if ((effect === "ask" || input.resources.length > 0) &&
 +      PermissionPolicy.evaluateAll(settled, input.action, input.resources) === "allow")
@@ -6752,10 +6818,10 @@ index 0000000000000000000000000000000000000000..2f685874f59c70d9824de76cbbdfb6ac
 +}
 diff --git a/packages/core/src/personalize/permission-runtime.ts b/packages/core/src/personalize/permission-runtime.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9d0a9d5cdc228d76ff01676ce8e55d010b52d4c6
+index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c33343ee5a
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-runtime.ts
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,392 @@
 +import { Deferred, Effect, Semaphore } from "effect"
 +import { readFacts, withFacts, type Facts } from "@opencode/schema/personalize/permission-policy"
 +import type { Reply as PolicyReply, InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
@@ -6768,7 +6834,7 @@ index 0000000000000000000000000000000000000000..9d0a9d5cdc228d76ff01676ce8e55d01
 +import { PermissionPolicy } from "../permission/policy.js"
 +import { SessionGrant } from "../permission/session-grant.js"
 +import { makePermissionPolicy, type Pending } from "./permission-policy"
-+import { CurrentPermission } from "./permission-hook"
++import { CurrentPermission, ProjectApprovalAction } from "./permission-hook"
 +import { PermissionBinding } from "./permission-node.js"
 +export { permissionNode } from "./permission-node.js"
 +export { InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
@@ -7103,26 +7169,24 @@ index 0000000000000000000000000000000000000000..9d0a9d5cdc228d76ff01676ce8e55d01
 +  const forSession: typeof original.forSession = (id) => original.forSession(id).pipe(Effect.map(snapshot))
 +
 +  const reply = (input: Omit<CorePermission.ReplyInput, "reply"> & { readonly reply: Reply }) => exclusive(
-+    Effect.suspend(() => {
-+      if (closed) return Effect.fail(options.missingRequest(input.requestID))
-+      return policy.reply(input.requestID, input.reply, callbacks).pipe(
-+        Effect.flatMap((plan) => {
-+          if (plan.type !== "delegate") return Effect.void
-+          if (input.reply !== "once") return original.reply(input).pipe(Effect.provideService(CurrentPermission, undefined))
-+          return Effect.gen(function* () {
-+            const item = yield* callbacks.get(input.requestID)
-+            if (!item) return yield* options.missingRequest(input.requestID)
-+            const current = yield* reevaluate(item, false)
-+            const effect = current.effect === "deny" ? "deny" as const : "allow" as const
-+            yield* callbacks.batch([{ pending: item, effect }], (guard) => Effect.gen(function* () {
-+              const result = yield* reevaluate(item, false)
-+              if (effect === "allow" && result.effect === "deny")
-+                return yield* options.invalidPolicy("Permission was denied while approving; review the renewed request.")
-+              guard()
-+            }))
-+          })
-+        }),
-+      )
++    Effect.gen(function* () {
++      if (closed) return yield* options.missingRequest(input.requestID)
++      const plan = yield* policy.reply(input.requestID, input.reply, callbacks)
++      if (plan.type !== "delegate") return
++      const stock = original.reply(input).pipe(Effect.provideService(CurrentPermission, undefined))
++      if (input.reply !== "once" && input.reply !== "always") return yield* stock
++      const item = yield* callbacks.get(input.requestID)
++      if (!item) return yield* options.missingRequest(input.requestID)
++      const current = yield* reevaluate(item, false)
++      if (input.reply === "always" && current.effect !== "deny")
++        return yield* stock.pipe(Effect.provideService(ProjectApprovalAction, SessionGrant.projectAction(item.request)))
++      const effect = current.effect === "deny" ? "deny" as const : "allow" as const
++      yield* callbacks.batch([{ pending: item, effect }], (guard) => Effect.gen(function* () {
++        const result = yield* reevaluate(item, false)
++        if (effect === "allow" && result.effect === "deny")
++          return yield* options.invalidPolicy("Permission was denied while approving; review the renewed request.")
++        guard()
++      }))
 +    }),
 +  )
 +  const close = exclusive(Effect.gen(function* () {
@@ -7374,14 +7438,20 @@ index 0000000000000000000000000000000000000000..655e18271098ee5144a03e5228ad06db
 +})
 diff --git a/packages/core/test/permission/personalize.integration.test.ts b/packages/core/test/permission/personalize.integration.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5c51c2c82d16b5960314a689f8b316173f329ef6
+index 0000000000000000000000000000000000000000..258f4fef36db973d5c9b5b031e9976f7efab2c01
 --- /dev/null
 +++ b/packages/core/test/permission/personalize.integration.test.ts
-@@ -0,0 +1,1260 @@
+@@ -0,0 +1,1306 @@
 +import { expect, test } from "bun:test"
++import { existsSync } from "node:fs"
++import path from "node:path"
 +import { Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
 +import { Agent } from "@opencode/core/agent"
 +import { FileAccess } from "@opencode/core/file-access"
++import { FileMutation } from "@opencode/core/file-mutation"
++import { Formatter } from "@opencode/core/formatter"
++import { Config } from "@opencode/core/config"
++import { Flag } from "@opencode/core/flag"
 +import { SessionMessage } from "@opencode/core/session/message"
 +import { Database } from "@opencode/core/database/database"
 +import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -7399,12 +7469,15 @@ index 0000000000000000000000000000000000000000..5c51c2c82d16b5960314a689f8b31617
 +import { SessionStore } from "@opencode/core/session/store"
 +import { SessionProjector } from "@opencode/core/session/projector"
 +import { Tool } from "@opencode/core/tool"
++import { PatchTool } from "@opencode/core/tool/plugin/patch"
 +import { metadataKey, readFacts, withFacts, type Facts } from "@opencode/schema/personalize/permission-policy"
 +import { SessionEvent } from "@opencode/schema/session-event"
 +import { EventSequenceTable, EventTable } from "@opencode/core/event/sql"
 +import { authorizeShellRequests, hasNoFilesystemEffects } from "../../src/personalize/shell-permission"
 +import { eq } from "drizzle-orm"
 +import { location } from "../fixture/location"
++import { withTempDir } from "../fixture/tmpdir"
++import { executeTool, registerToolPlugin, toolIdentity } from "../lib/tool"
 +import { testEffect } from "../lib/effect"
 +
 +// Exercise the real permission service using the same public graph and fixture
@@ -7521,6 +7594,43 @@ index 0000000000000000000000000000000000000000..5c51c2c82d16b5960314a689f8b31617
 +      (rule) => rule.action === "__opencode_filesystem_session_v1",
 +    )).toBe(true)
 +  }),
++)
++
++it.effect("patch waits for create approval before writing", () =>
++  withTempDir((tmp) => Effect.gen(function* () {
++    yield* setup([{ action: "*", resource: "*", effect: "allow" }])
++    const service = yield* Permission.Service
++    const bus = yield* Bus.Service
++    const asked = yield* Deferred.make<Permission.Request>()
++    const unsubscribe = yield* bus.listen((event) => event.type === Permission.Event.Asked.type
++      ? Deferred.succeed(asked, event.data as Permission.Request).pipe(Effect.asVoid) : Effect.void)
++    yield* Effect.addFinalizer(() => unsubscribe)
++    const file = path.join(tmp.path, "wsltest.md")
++    yield* Effect.gen(function* () {
++      yield* registerToolPlugin(PatchTool.Plugin)
++      const registry = yield* Tool.Service
++      const fiber = yield* executeTool(registry, {
++        ...toolIdentity, sessionID: Session.ID.make("ses_test"), agent: Agent.ID.make("test"),
++        call: { type: "tool-call", id: "call_create", name: "patch", input: {
++          patchText: "*** Begin Patch\n*** Add File: wsltest.md\n+test\n*** End Patch",
++        } },
++      }).pipe(Effect.forkScoped)
++      const request = yield* Deferred.await(asked).pipe(Effect.timeout("5 seconds"))
++      expect(request.action).toBe("edit")
++      expect(readFacts(request)).toMatchObject({ operations: ["create"], paths: [file] })
++      expect(existsSync(file)).toBe(false)
++      yield* service.reply({ requestID: request.id, reply: "once" })
++      expect((yield* Fiber.join(fiber)).status).toBe("completed")
++      expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("test\n")
++    }).pipe(Effect.provide(AppNodeBuilder.build(
++      LayerNode.group([Tool.node, FileAccess.node, FileMutation.node, Formatter.node, Flag.node]),
++      [
++        Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })))),
++        Config.node.replace(Config.testLayer()),
++        Permission.node.replace(Layer.succeed(Permission.Service, service)),
++      ],
++    ), { local: true }))
++  })),
 +)
 +
 +it.effect("owned facts survive stock request publication and lookup without extra wire fields", () =>
@@ -11717,10 +11827,10 @@ index 0000000000000000000000000000000000000000..a5cdd2a48ace9700c790b0fa0698b685
 +}
 diff --git a/packages/core/test/permission/service.node-suite.mjs b/packages/core/test/permission/service.node-suite.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6390068c5634d525ce23d16ece89a0f52b79db50
+index 0000000000000000000000000000000000000000..d08099b442e0a3fc7630f87838b1b510ba324a73
 --- /dev/null
 +++ b/packages/core/test/permission/service.node-suite.mjs
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,586 @@
 +// Executed by service.node.test.mjs in Node, including during Bun discovery.
 +import { test } from "node:test"
 +import assert from "node:assert/strict"
@@ -11862,6 +11972,65 @@ index 0000000000000000000000000000000000000000..6390068c5634d525ce23d16ece89a0f5
 +    assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, [
 +      { action: "read", resource: "file", effect: "allow" },
 +    ]))).effect, "allow")
++  }), isolated)
++})
++
++test("CRUD ignores generic allows", async () => {
++  const isolated = fixture(SessionTable, EventSequenceTable)
++  const session = "ses_crud_defaults"
++  isolated.add(session)
++  isolated.saved.push({ projectID: "prj_test", action: "edit", resource: "*" })
++  const wildcard = { action: "*", resource: "*", effect: "allow" }
++  const create = { ...input(session, "create"), directories: ["D:/Data/Project/deep"] }
++  const hooks = isolated.services.find(([key]) => key === PluginHooks.Service)
++  let hookEffect
++  hooks[1] = { trigger: (_domain, _name, event) => Effect.succeed({ ...event, effect: hookEffect ?? event.effect }) }
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    assert.equal(yield* service.allows(create), false, "saved edit permission has no create scope")
++    isolated.agentRules.push(wildcard)
++    for (const operation of ["read", "create", "update", "delete"])
++      assert.equal(yield* service.allows(input(session, operation)), false, operation)
++    hookEffect = "allow"
++    assert.equal((yield* service.ask(create).pipe(Effect.provideService(Permission.Unattended, [wildcard]))).effect, "deny")
++    const first = yield* pending(service, create)
++    assert.deepEqual(readFacts(first.request).operations, ["create"])
++    yield* service.reply({ requestID: first.request.id, reply: "once" })
++    yield* Fiber.join(first.fiber)
++    assert.equal(yield* service.allows(create), false, "once must not authorize the next create")
++    const second = yield* pending(service, create)
++    yield* service.reply({ requestID: second.request.id, reply: { scope: "session", policy: "C=S*" } })
++    yield* Fiber.join(second.fiber)
++    assert.equal(yield* service.allows(create), true)
++    assert.equal(yield* service.allows({ ...create, operations: ["create", "delete"] }), false)
++    assert.equal(yield* service.allows({ ...create, paths: [...create.paths, "D:/elsewhere/f"] }), false)
++    hookEffect = "deny"
++    assert.equal((yield* service.ask(input(session, "update"))).effect, "deny")
++    hookEffect = undefined
++    isolated.agentRules.push({ action: "edit", resource: "*", effect: "deny" })
++    assert.equal((yield* service.ask(create)).effect, "deny", "configured deny wins over a matching create grant")
++  }), isolated)
++})
++
++test("Always remembers only the approved create scope", async () => {
++  const isolated = fixture(SessionTable, EventSequenceTable)
++  isolated.add("ses_first")
++  isolated.add("ses_next")
++  isolated.agentRules.push({ action: "*", resource: "*", effect: "allow" })
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    const selected = yield* pending(service, { ...input("ses_first", "create"), save: ["D:/Data/Project/*"] })
++    yield* service.reply({ requestID: selected.request.id, reply: "always" })
++    yield* Fiber.join(selected.fiber)
++  }), isolated)
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    const create = input("ses_next", "create")
++    assert.equal(yield* service.allows(create), true)
++    assert.equal(yield* service.allows(input("ses_next", "update")), false)
++    assert.equal(yield* service.allows(input("ses_next", "delete")), false)
++    assert.equal(yield* service.allows(input("ses_next", "create", ["D:/Other/file"])), false)
++    assert.equal(yield* service.allows({ ...create, machine: "other" }), false)
 +  }), isolated)
 +})
 +

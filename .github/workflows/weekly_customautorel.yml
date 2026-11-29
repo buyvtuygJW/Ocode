@@ -480,6 +480,9 @@ jobs:
           mkdir -p .github/scripts
           cp -R ../.github/scripts/. .github/scripts/
 
+          # The synced tree starts with upstream's .gitignore.
+          grep -Fxq '/opencode.exe' .gitignore || printf '\n/opencode.exe\n' >> .gitignore
+
           if [ ! -s "$SELF" ]; then
             echo "ERROR: $SELF missing from automation checkout; refusing to push"
             echo "(pushing without it deletes the workflow and kills the weekly cron)"

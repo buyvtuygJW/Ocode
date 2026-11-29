@@ -67,6 +67,8 @@ test('two successive dev syncs retain runnable workflow helpers and their tests 
     for (let generation = 1; generation <= 2; generation++) {
       const target = path.join(source, 'opencode-src');
       mkdirSync(path.join(target, '.github/workflows'), { recursive: true });
+      const ignore = path.join(target, '.gitignore');
+      writeFileSync(ignore, generation === 1 ? '/dist' : '/dist\n/opencode.exe\n');
       writeFileSync(path.join(target, '.github/workflows/upstream-only.yml'), 'must be removed');
       // Execute the actual copy block from THIS generation, not a reimplementation.
       // Only Git index bookkeeping is stubbed; directory removal and copies are real.
@@ -81,6 +83,7 @@ test('two successive dev syncs retain runnable workflow helpers and their tests 
       assert.ifError(result.error);
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.equal(existsSync(path.join(target, '.github/workflows/upstream-only.yml')), false);
+      assert.deepEqual(readFileSync(ignore, 'utf8').trimEnd().split('\n'), ['/dist', '/opencode.exe']);
       for (const [file, bytes] of expected)
         assert.deepEqual(readFileSync(path.join(target, file)), bytes, `generation ${generation}: ${file}`);
       // The copied tests must locate and execute the copied neighbor, not the seed.
