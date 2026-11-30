@@ -14996,7 +14996,7 @@ index 7d7497b434f91a69ca471e4b42434644d6071fbf..da8ab3f9a54fb3b9d43e474fed38c531
            agent: invocation.agent,
            source: { type: "tool", messageID: invocation.messageID, id: invocation.id },
 diff --git a/packages/core/test/machine-path.test.ts b/packages/core/test/machine-path.test.ts
-index 6c082aa968a83b6a6514c9c92244def83787b8ee..fdac683c2bb433febac495a3f16a25e27be714f5 100644
+index 6c082aa968a83b6a6514c9c92244def83787b8ee..d7fce0c4b3ceebc613c8bd4fe90e9e0a82c7734e 100644
 --- a/packages/core/test/machine-path.test.ts
 +++ b/packages/core/test/machine-path.test.ts
 @@ -163,6 +163,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
@@ -15007,12 +15007,12 @@ index 6c082aa968a83b6a6514c9c92244def83787b8ee..fdac683c2bb433febac495a3f16a25e2
                  assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
                }),
              ),
-@@ -197,65 +198,59 @@ const slash = (value: string) => value.replaceAll("\\", "/")
+@@ -197,65 +198,68 @@ const slash = (value: string) => value.replaceAll("\\", "/")
  const on = testEffect(Layer.succeed(Flag.Overrides, "machines"))
  const off = testEffect(Layer.succeed(Flag.Overrides, "-machines"))
  
 -on.live("reads, writes and runs commands on a paired machine without requesting approval under default rules", () =>
-+on.live("reads and writes on a paired machine, then blocks unknown shell effects until explicitly approved", () =>
++on.live("paired-machine reads, updates and shell commands wait for approval", () =>
    withTempDir((tmp) =>
      Effect.gen(function* () {
        const database = yield* Database.Service
@@ -15064,25 +15064,34 @@ index 6c082aa968a83b6a6514c9c92244def83787b8ee..fdac683c2bb433febac495a3f16a25e2
 -        yield* executeTool(registry, call("write", { path: "gpu:/work/a.txt", content: "after\n" })),
 -      ).toMatchObject({ status: "completed" })
 +      const permission = yield* Permission.Service
-+      const asked = yield* Deferred.make<Permission.Request>()
++      let asked = yield* Deferred.make<Permission.Request>()
 +      const bus = yield* Bus.Service
 +      const unsubscribe = yield* bus.listen((event) => event.type === Permission.Event.Asked.type
 +        ? Deferred.succeed(asked, event.data as Permission.Request).pipe(Effect.asVoid) : Effect.void)
 +      yield* Effect.addFinalizer(() => unsubscribe)
 +      for (const step of [
-+        { name: "read", input: { path: "gpu:/work/a.txt" }, output: { type: "text", content: "before\n" } },
-+        { name: "write", input: { path: "gpu:/work/a.txt", content: "after\n" }, output: undefined },
++        { name: "read", action: "read", operation: "read", input: { path: "gpu:/work/a.txt" } },
++        { name: "write", action: "edit", operation: "update", input: { path: "gpu:/work/a.txt", content: "after\n" } },
 +      ]) {
-+        const result = yield* executeTool(registry, call(step.name, step.input))
++        const pending = yield* executeTool(registry, call(step.name, step.input)).pipe(Effect.forkChild({ startImmediately: true }))
++        for (const action of ["external_directory", step.action]) {
++          const request = yield* Deferred.await(asked)
++          expect(request).toMatchObject({ action, metadata: {
++            "opencode.permission.v1": { machine: id, operations: [step.operation], paths: ["/work/a.txt"] },
++          } })
++          expect(text((yield* machine.files.read("/work/a.txt")).bytes)).toBe("before\n")
++          asked = yield* Deferred.make<Permission.Request>()
++          yield* permission.reply({ requestID: request.id, reply: "once" })
++        }
++        const result = yield* Fiber.join(pending)
 +        expect(result.status).toBe("completed")
-+        if (step.output) expect(result).toMatchObject({ output: step.output })
++        if (step.name === "read") expect(result).toMatchObject({ output: { type: "text", content: "before\n" } })
 +      }
        expect(text((yield* machine.files.read("/work/a.txt")).bytes)).toBe("after\n")
 -      const running = yield* Effect.forkChild(
 -        executeTool(registry, call("shell", { command: "pwd", workdir: "gpu:/work" })),
 -        { startImmediately: true },
 -      )
-+      expect(yield* Deferred.isDone(asked)).toBe(false)
 +      const running = yield* executeTool(registry, call("shell", {
 +        command: "pwd", workdir: "gpu:/work",
 +      })).pipe(Effect.forkChild({ startImmediately: true }))
@@ -15108,7 +15117,7 @@ index 6c082aa968a83b6a6514c9c92244def83787b8ee..fdac683c2bb433febac495a3f16a25e2
      }).pipe(Effect.provide(graph(fixture(tmp.path), true))),
    ),
  )
-@@ -1274,7 +1269,10 @@ on.effect("locks a typed path and a resolved target to one file through a symlin
+@@ -1274,7 +1278,10 @@ on.effect("locks a typed path and a resolved target to one file through a symlin
      return Effect.gen(function* () {
        yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "real")))
        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "real", "a"), "one"))
