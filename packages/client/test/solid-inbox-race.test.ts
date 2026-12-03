@@ -271,3 +271,80 @@ test("a transcript read clears an accepted prompt whose events were all missed",
     setup.dispose()
   }
 })
+
+const createRequest = { id: "per_create", sessionID: item.sessionID, action: "edit", resources: ["/project/new.ts"] }
+const asked = (request = createRequest): OpenCodeEvent => ({
+  type: "permission.asked", id: `evt_${request.id}`, created: 1, data: request,
+})
+
+test("a partial CRUD reply keeps the create prompt until the server settles it", async () => {
+  let settled = false
+  const decisions: unknown[] = []
+  const setup = fixture(async (request) => {
+    if (request.method === "POST") {
+      const { decision } = await request.json()
+      decisions.push(decision)
+      settled = decision === "once"
+      return new Response(null, { status: 204 })
+    }
+    return Response.json({ data: settled ? [] : [createRequest] })
+  })
+  try {
+    const permissions = setup.data.session.permission
+    setup.emit(asked())
+    const ids = { sessionID: item.sessionID, requestID: createRequest.id }
+    const partial = { scope: "session", policy: "R=S*" } as const
+    await permissions.reply({ ...ids, decision: partial })
+    expect(permissions.list(item.sessionID)).toEqual([createRequest])
+    // No event is delivered: the new authoritative list must remove it.
+    await permissions.reply({ ...ids, decision: "once" })
+    expect(permissions.list(item.sessionID)).toEqual([])
+    expect(decisions).toEqual([partial, "once"])
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a stale permission list cannot hide a new ask or resurrect a settled request", async () => {
+  const response = Promise.withResolvers<Response>()
+  const started = Promise.withResolvers<void>()
+  const setup = fixture(() => { started.resolve(); return response.promise })
+  const old = { ...createRequest, id: "per_old" }
+  const unchanged = { ...createRequest, id: "per_unchanged" }
+  try {
+    const permissions = setup.data.session.permission
+    const reading = permissions.sync(item.sessionID)
+    await started.promise
+    // Settlement can arrive even if the client never saw the original ask.
+    setup.emit({ type: "permission.replied", id: "evt_reply", created: 2,
+      data: { sessionID: item.sessionID, requestID: old.id, reply: "once" } })
+    setup.emit(asked())
+    setup.emit(asked())
+    setup.emit(asked({ ...createRequest, id: "per_other", sessionID: "ses_other" }))
+    response.resolve(Response.json({ data: [old, unchanged] }))
+    await reading
+    expect(permissions.list(item.sessionID)).toEqual([unchanged, createRequest])
+    expect(permissions.list("ses_other")?.map((request) => request.id)).toEqual(["per_other"])
+  } finally {
+    response.resolve(Response.json({ data: [] }))
+    setup.dispose()
+  }
+})
+
+test("a failed post-reply refresh reports the failure without dropping the pending prompt", async () => {
+  let fail = true
+  const setup = fixture(async (request) => request.method === "POST" ? new Response(null, { status: 204 })
+    : fail ? new Response("permission list unavailable", { status: 400 }) : Response.json({ data: [createRequest] }))
+  try {
+    setup.emit(asked())
+    const permissions = setup.data.session.permission
+    await expect(permissions.reply({ sessionID: item.sessionID, requestID: createRequest.id,
+      decision: { scope: "session", policy: "R=S*" } })).rejects.toThrow()
+    expect(permissions.list(item.sessionID)).toEqual([createRequest])
+    fail = false
+    await permissions.sync(item.sessionID)
+    expect(permissions.list(item.sessionID)).toEqual([createRequest])
+  } finally {
+    setup.dispose()
+  }
+})
