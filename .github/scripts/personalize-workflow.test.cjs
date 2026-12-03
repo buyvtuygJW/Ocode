@@ -416,6 +416,7 @@ function runRegressions(scenario, target = '', science = 'off', transparency = '
     'packages/core/test/permission/session-grant.test.mjs',
     'packages/core/test/permission/service.node.test.mjs',
     'packages/server/test/personalize-permission-policy.test.ts',
+    'packages/client/test/solid-inbox-race.test.ts',
     'packages/core/test/config/mcp-selection.node.test.mjs',
     'packages/app/src/session/requests/permission-machine.node.test.mjs',
     '.personalize/node-typescript.mjs',
@@ -505,6 +506,9 @@ test('missing Node source resolver blocks the mandatory permission regressions',
 });
 
 for (const scenario of ['missing', 'failure']) {
+  test(`${scenario} client permission race suite blocks the pre-build gate`, () => {
+    assert.match(runRegressions(scenario, 'packages/client/test/solid-inbox-race.test.ts').output, /RESULT 1/);
+  });
   test(`${scenario} repository-cache regression blocks the pre-build gate`, () => {
     assert.match(runRegressions(scenario, 'packages/core/test/personalize-repository-cache.test.ts').output, /RESULT 1/);
   });

@@ -206,6 +206,13 @@ run_patch_tests() {
     echo "ERROR: permission HTTP regression FAILED -- refusing to build this ref"
     return 1
   fi
+  # Exercise the patched createData reducer and its real SDK adapter, not only
+  # the permission presenter. A pending request must remain visible.
+  if [ ! -f packages/client/test/solid-inbox-race.test.ts ] ||
+      ! (cd packages/client && bun test test/solid-inbox-race.test.ts); then
+    echo "ERROR: client permission/inbox race regressions FAILED -- refusing to build"
+    return 1
+  fi
   if [ ! -f packages/tui/test/personalize-mini-permission.test.ts ] || [ ! -f packages/tui/test/personalize-permission-render.test.tsx ]; then
     echo "ERROR: mandatory rendered/Mini permission regression missing"
     return 1

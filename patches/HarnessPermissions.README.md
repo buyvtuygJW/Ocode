@@ -9,6 +9,21 @@ The following records describe the original, separate source patch retained for 
 - Base source: `eedb7fb3d0b984a606812adee6eb25d23415882f` reconstruction
 - Status: implemented and checked offline; **not deployed**
 
+## v14: pending permission visibility
+
+The Full TUI's Solid client no longer treats a successful policy POST as proof
+the request settled. It re-reads the server's pending list and applies any asks
+or settlements that arrived during that read before updating the UI. A failed
+refresh is reported; it does not silently dismiss a pending request. This change
+does not grant permissions or retry a tool call.
+
+Regression gate: `cd packages/client && bun test test/solid-inbox-race.test.ts`
+after applying `FinalPERSONALIZE.patch`. The tests exercise the real `createData`
+permission methods with a controlled HTTP transport. The original client failed
+the partial-policy and stale-snapshot cases; the delivered patch passes both,
+plus a failed-refresh test. This fixes client visibility, not server-side
+cancellation or recovery after a restart.
+
 ## Inputs
 
 For a pending filesystem permission request, use the directory-policy input:
