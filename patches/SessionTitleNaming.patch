@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/session/title.ts b/packages/core/src/session/title.ts
-index 5565f4a5a8ab6c406aa30460a674196182590400..6b806dbe1636d3d4a4c9989f2dfe5770f8783e35 100644
+index 9905819ab8f2aa018763cabbc6ca8aebc5dd38e0..7db79818f85fcaf1396cf24ca7c40e911eab7de7 100644
 --- a/packages/core/src/session/title.ts
 +++ b/packages/core/src/session/title.ts
-@@ -17,28 +17,21 @@ import type { SessionRunnerModel } from "./runner/model.js"
+@@ -17,32 +17,21 @@ import type { SessionRunnerModel } from "./runner/model.js"
  import { SessionSchema } from "./schema.js"
  import { SessionUsage } from "./usage.js"
  import { SessionStore } from "./store.js"
@@ -26,16 +26,20 @@ index 5565f4a5a8ab6c406aa30460a674196182590400..6b806dbe1636d3d4a4c9989f2dfe5770
 -const truncate = (value: string) =>
 -  value.length <= MAX_LENGTH ? value : `${TextBoundary.head(value, MAX_LENGTH - 3)}...`
 -// Framing the input as text to name keeps models from answering or carrying out the request instead.
--const messagePrompt = (text: string) =>
--  `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\nReply with only the title.`
--const conversationPrompt = (text: string) =>
--  `Here is the conversation so far:\n\n<conversation>\n${text}\n</conversation>\n\nReply with only the title.`
+-const messagePrompt = (text: string, currentTitle?: string) =>
+-  `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\n${
+-    currentTitle
+-      ? `Current title: ${truncate(currentTitle)}\nReply with only a different title.`
+-      : "Reply with only the title."
+-  }`
+-const conversationPrompt = (text: string, currentTitle: string) =>
+-  `Here is the conversation so far:\n\n<conversation>\n${text}\n</conversation>\n\nCurrent title: ${truncate(currentTitle)}\nReply with only a different title.`
  export const isUntitled = (session: SessionSchema.Info) =>
 +  session.title === dateTitle(session.time.created) ||
    isExactRootFallback({
      title: session.title,
      time: { created: DateTime.toEpochMillis(session.time.created) },
-@@ -72,7 +65,7 @@ export const layer = Layer.effect(
+@@ -76,7 +65,7 @@ export const layer = Layer.effect(
              })
            : Effect.void,
        )
@@ -44,7 +48,7 @@ index 5565f4a5a8ab6c406aa30460a674196182590400..6b806dbe1636d3d4a4c9989f2dfe5770
          session: input.session,
          agent: input.agent.id,
          model: input.model,
-@@ -115,54 +108,32 @@ export const layer = Layer.effect(
+@@ -119,55 +108,32 @@ export const layer = Layer.effect(
      })
  
      const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
@@ -62,7 +66,8 @@ index 5565f4a5a8ab6c406aa30460a674196182590400..6b806dbe1636d3d4a4c9989f2dfe5770
 +      }
        const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
        if (!firstUser) return
--      const text = !isUntitled(session)
+-      const currentTitle = session.title && !isUntitled(session) ? session.title : undefined
+-      const text = currentTitle
 -        ? yield* store.context(session.id).pipe(
 -            Effect.map((messages) => {
 -              const original = `Original request:\n${TextBoundary.head(firstUser.text, MAX_FIRST_MESSAGE_LENGTH)}`
@@ -77,12 +82,12 @@ index 5565f4a5a8ab6c406aa30460a674196182590400..6b806dbe1636d3d4a4c9989f2dfe5770
 -                  return text ? [`Assistant: ${text}`] : []
 -                })
 -                .join("\n\n")
--              if (!recent) return conversationPrompt(original)
+-              if (!recent) return conversationPrompt(original, currentTitle)
 -              const prefix = `${original}\n\nRecent conversation:\n`
--              const budget = MAX_CONTEXT_LENGTH - conversationPrompt("").length - prefix.length
--              return conversationPrompt(`${prefix}${TextBoundary.tail(recent, budget)}`)
+-              const budget = MAX_CONTEXT_LENGTH - conversationPrompt("", currentTitle).length - prefix.length
+-              return conversationPrompt(`${prefix}${TextBoundary.tail(recent, budget)}`, currentTitle)
 -            }),
--            Effect.orElseSucceed(() => messagePrompt(firstUser.text)),
+-            Effect.orElseSucceed(() => messagePrompt(firstUser.text, currentTitle)),
 -          )
 -        : messagePrompt(firstUser.text)
 +      const text = TextBoundary.head(firstUser.text, 1_000)
@@ -117,7 +122,7 @@ index 5565f4a5a8ab6c406aa30460a674196182590400..6b806dbe1636d3d4a4c9989f2dfe5770
      return Service.of({ generate })
    }),
 diff --git a/packages/core/test/session-title.test.ts b/packages/core/test/session-title.test.ts
-index 23044fd92df6875576cb708f0b007ba64b8ed948..5b6db27167fa5533f5e53b3ff1353f56bd1296a1 100644
+index d2c3849c15dc8b0fcf6fbd354566879dce847578..42d38e87b8843f5c4287897a878109cc3bd597b6 100644
 --- a/packages/core/test/session-title.test.ts
 +++ b/packages/core/test/session-title.test.ts
 @@ -67,7 +67,7 @@ const providerRejected = (input: { readonly message: string }) =>
@@ -126,10 +131,10 @@ index 23044fd92df6875576cb708f0b007ba64b8ed948..5b6db27167fa5533f5e53b3ff1353f56
    Stream.make(
 -    LLMEvent.textDelta({ id: "title", text: "Generated Title\n" }),
 +    LLMEvent.textDelta({ id: "title", text: "Tree\n" }),
-     LLMEvent.stepFinish({
-       index: 0,
-       reason: { normalized: "stop" },
-@@ -205,563 +205,286 @@ const enableTitleAgent = Effect.gen(function* () {
+     LLMEvent.finish({
+       reason: "stop",
+       usage: {
+@@ -201,566 +201,286 @@ const enableTitleAgent = Effect.gen(function* () {
    })
  })
  
@@ -145,7 +150,7 @@ index 23044fd92df6875576cb708f0b007ba64b8ed948..5b6db27167fa5533f5e53b3ff1353f56
 -    yield* title.generate(sessionID)
 -
 -    expect(requests).toHaveLength(1)
--    expect(requests[0]?.headers).toEqual({
+-    expect(requests[0]?.http?.headers).toEqual({
 -      "x-opencode-session-id": sessionID,
 -      "x-session-affinity": sessionID,
 -      "X-Session-Id": sessionID,
@@ -154,10 +159,11 @@ index 23044fd92df6875576cb708f0b007ba64b8ed948..5b6db27167fa5533f5e53b3ff1353f56
 -      "x-opencode-session": sessionID,
 -      "x-opencode-client": "opencode",
 -    })
--    expect(requests[0]?.promptCacheKey).toBe(sessionID)
+-    expect(requests[0]?.affinity).toBe(sessionID)
 -    expect(requests[0]?.tools).toEqual([])
 -    expect(requests[0]?.system.map((part) => part.text)).toEqual(["You are a title generator."])
 -    expect(JSON.stringify(requests[0]?.messages)).toContain("Help me debug the failing build")
+-    expect(JSON.stringify(requests[0]?.messages)).not.toContain("Current title:")
 -    const renamed = yield* store.get(sessionID)
 -    expect(renamed?.title).toBe("Generated Title")
 -    expect(renamed?.tokens).toEqual({ input: 10, output: 4, reasoning: 2, cache: { read: 3, write: 2 } })
@@ -196,7 +202,7 @@ index 23044fd92df6875576cb708f0b007ba64b8ed948..5b6db27167fa5533f5e53b3ff1353f56
 +  return { id, hooks, bus, run: generator.generate(id), get: store.get(id) }
 +})
 +const output = (value: string) => Stream.make(
-+  LLMEvent.textDelta({ id: "title", text: value }), LLMEvent.finish({ reason: { normalized: "stop" } }),
++  LLMEvent.textDelta({ id: "title", text: value }), LLMEvent.finish({ reason: "stop" }),
  )
 -
 -for (const timing of ["start", "end"] as const)
@@ -268,12 +274,12 @@ index 23044fd92df6875576cb708f0b007ba64b8ed948..5b6db27167fa5533f5e53b3ff1353f56
 +  yield* f.run
 +  expect(requestText()).toBe("Help me debug the failing build")
 +  const request = requests[0]!
-+  expect(request.headers).toEqual({
++  expect(request.http?.headers).toEqual({
 +    "x-opencode-session-id": f.id, "x-session-affinity": f.id, "X-Session-Id": f.id,
 +    "User-Agent": App.useragent(App.make()), "x-opencode-project": Project.ID.global,
 +    "x-opencode-session": f.id, "x-opencode-client": "opencode",
 +  })
-+  expect(request.promptCacheKey).toBe(f.id)
++  expect(request.affinity).toBe(f.id)
 +  expect(request.tools).toEqual([])
 +  const saved = yield* f.get
 +  expect(saved?.title).toBe(`${stamp}-Tree`)
@@ -759,6 +765,8 @@ index 23044fd92df6875576cb708f0b007ba64b8ed948..5b6db27167fa5533f5e53b3ff1353f56
 -    expect(JSON.stringify(requests[0]?.messages)).toContain("Investigate the login failure")
 -    expect(JSON.stringify(requests[0]?.messages)).toContain("The actual issue is expired OAuth credentials.")
 -    expect(JSON.stringify(requests[0]?.messages)).toContain("Switch to fixing OAuth token refresh")
+-    expect(JSON.stringify(requests[0]?.messages)).toContain("Current title: Original title")
+-    expect(JSON.stringify(requests[0]?.messages)).toContain("Reply with only a different title.")
 -    expect(JSON.stringify(requests[0]?.messages)).not.toContain("Private reasoning that should not appear")
 -    expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
 -  }),
@@ -817,7 +825,7 @@ index 23044fd92df6875576cb708f0b007ba64b8ed948..5b6db27167fa5533f5e53b3ff1353f56
 -      titleStream = () =>
 -        Stream.make(
 -          LLMEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
--          LLMEvent.finish({ reason: { normalized: "stop" } }),
+-          LLMEvent.finish({ reason: "stop" }),
 -        )
 -      const sessionID = Session.ID.make(`ses_title_emoji_${prefix}`)
 -      yield* insertSession(sessionID)

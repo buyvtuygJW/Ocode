@@ -42,10 +42,10 @@ index 000000000..33bca818e
 +}
 diff --git a/packages/core/src/plugin/personalize.ts b/packages/core/src/plugin/personalize.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e5589ec371f0065e5ff027b80df81ffb6e7dc4f
+index 0000000000000000000000000000000000000000..451603b01c644b038f4d964d77c3b6d43811cc74
 --- /dev/null
 +++ b/packages/core/src/plugin/personalize.ts
-@@ -0,0 +1,1020 @@
+@@ -0,0 +1,1022 @@
 +export * as PersonalizePlugin from "./personalize.js"
 +
 +// ============================================================================
@@ -417,7 +417,7 @@ index 0000000000000000000000000000000000000000..5e5589ec371f0065e5ff027b80df81ff
 +// affinity / diagnostic identifiers from both defaults and provider overrides;
 +// never walk messages (a user's JSON is content, not request metadata).
 +const memberIdentifier = (key: string) =>
-+  /^(id|user|metadata|safetyidentifier|promptcachekey|promptcacheid|sessionid|conversation|conversationid|previousresponseid|threadid|requestid|clientrequestid|traceid)$/.test(
++  /^(id|user|metadata|affinity|safetyidentifier|promptcachekey|promptcacheid|sessionid|conversation|conversationid|previousresponseid|threadid|requestid|clientrequestid|traceid)$/.test(
 +    key.replace(/[-_]/g, "").toLowerCase(),
 +  )
 +
@@ -432,8 +432,8 @@ index 0000000000000000000000000000000000000000..5e5589ec371f0065e5ff027b80df81ff
 +}
 +
 +export function councilMemberOptions(options: RequestOptions = {}): RequestOptions {
-+  const headers = options.headers && Object.fromEntries(
-+    Object.entries(options.headers).filter(([key]) => !memberHeader(key)),
++  const headers = options.http?.headers && Object.fromEntries(
++    Object.entries(options.http.headers).filter(([key]) => !memberHeader(key)),
 +  )
 +  const providerOptions = options.providerOptions && Object.fromEntries(
 +    Object.entries(options.providerOptions).map(([provider, value]) => [provider,
@@ -442,9 +442,10 @@ index 0000000000000000000000000000000000000000..5e5589ec371f0065e5ff027b80df81ff
 +  )
 +  const http = options.http && {
 +    ...options.http,
++    ...(headers && { headers }),
 +    body: options.http.body && memberFields(options.http.body),
 +  }
-+  return { ...memberFields(options), headers, providerOptions, http }
++  return { ...memberFields(options), providerOptions, http }
 +}
 +
 +export function councilTraceOrigin(value: string | undefined): string | undefined {
@@ -517,10 +518,11 @@ index 0000000000000000000000000000000000000000..5e5589ec371f0065e5ff027b80df81ff
 +      const generate = () => memberClient.generate(request, options)
 +      const first = yield* generate()
 +      // One retry for length only, with the identical request/cap and no partial.
-+      const result = first.finishReason.normalized === "length" ? yield* generate() : first
-+      if (result.finishReason.normalized !== "stop" || !result.text.trim())
-+        return yield* new Tool.Error({ message: `Owned generation did not produce a complete answer (${result.finishReason.normalized}); partial output discarded.` })
-+      return result.text
++      const result = first.finish.reason === "length" ? yield* generate() : first
++      const text = result.message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("")
++      if (result.finish.reason !== "stop" || !text.trim())
++        return yield* new Tool.Error({ message: `Owned generation did not produce a complete answer (${result.finish.reason}); partial output discarded.` })
++      return text
 +    })
 +
 +    const askSession = Effect.fn(function* (sessionID: SessionSchema.ID, prompt: string) {
@@ -1068,10 +1070,10 @@ index 0000000000000000000000000000000000000000..5e5589ec371f0065e5ff027b80df81ff
 +})
 diff --git a/.personalize/legacy.test.mjs b/.personalize/legacy.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666774f2899
+index 0000000000000000000000000000000000000000..2dee845cb271836c2bfcb677d30c683110928d28
 --- /dev/null
 +++ b/.personalize/legacy.test.mjs
-@@ -0,0 +1,1223 @@
+@@ -0,0 +1,1226 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 +import { writeFile as realWriteFile, readFile as realReadFile, mkdir } from "node:fs/promises"
@@ -1154,6 +1156,9 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +}
 +const Message = { user: (text) => ({ role: "user", content: [{ type: "text", text }] }), system: (text) => ({ role: "system", content: [{ type: "text", text }] }) }
 +const identity = { ID: { make: (id) => id } }
++const response = (text, reason = "stop") => ({
++  message: { role: "assistant", content: [{ type: "text", text }] }, finish: { reason },
++})
 +const Agents = tag("Agents"), Registry = tag("Registry")
 +let writeFile = realWriteFile
 +const legacy = load("packages/core/src/plugin/personalize.ts", {
@@ -1298,7 +1303,7 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +        : input.prompt.includes('Return ONLY valid JSON: {"member"') ? '{"member":1}'
 +        : input.prompt.includes('Return ONLY valid JSON: {"answer"') ? JSON.stringify({answer:`answer-${generated.length}`}) : `answer-${generated.length}`
 +      const result = (session ? options.sessionGenerate?.(request, sessionRequests.length) : options.memberGenerate?.(request, memberRequests.length)) ?? options.generate?.(input, generated.length) ?? Effect.succeed(fallback)
-+      return result.pipe(Effect.map((value) => typeof value === "string" ? { text: value, finishReason: { normalized: "stop" } } : value))
++      return result.pipe(Effect.map((value) => typeof value === "string" ? response(value) : value))
 +    }),
 +  }
 +  const sessionContext = {
@@ -1760,7 +1765,7 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +  const h = await harness({ memberGenerate: (request) => {
 +    const n = (attempts.get(request.model.id) ?? 0) + 1
 +    attempts.set(request.model.id, n)
-+    return Effect.succeed({ text: n === 1 ? "PARTIAL-DO-NOT-CARRY" : "complete", finishReason: { normalized: n === 1 ? "length" : "stop" } })
++    return Effect.succeed(response(n === 1 ? "PARTIAL-DO-NOT-CARRY" : "complete", n === 1 ? "length" : "stop"))
 +  } })
 +  const result = output(await h.call("council", { question: "original question", members, strategy: "compare" }))
 +  assert.equal(h.stockRequests.length, 0)
@@ -1778,7 +1783,7 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +})
 +
 +test("two length responses fail each member without returning a partial or attempting a third call", async () => {
-+  const h = await harness({ memberGenerate: () => Effect.succeed({ text: "PARTIAL-ONLY", finishReason: { normalized: "length" } }) })
++  const h = await harness({ memberGenerate: () => Effect.succeed(response("PARTIAL-ONLY", "length")) })
 +  const result = output(await h.call("council", { question: "Q", members, strategy: "compare" }))
 +  assert.equal(h.memberRequests.length, 4)
 +  assert.equal(h.stockRequests.length, 0)
@@ -1792,7 +1797,7 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +    const h = await harness({ memberGenerate: (request) => {
 +      const n = (attempts.get(request.model.id) ?? 0) + 1
 +      attempts.set(request.model.id, n)
-+      return lengthFirst && n === 1 ? Effect.succeed({ text: "partial", finishReason: { normalized: "length" } }) : Effect.fail(new Error("provider failed"))
++      return lengthFirst && n === 1 ? Effect.succeed(response("partial", "length")) : Effect.fail(new Error("provider failed"))
 +    } })
 +    assert.match(output(await h.call("council", { question: "Q", members, strategy: "compare" })), /provider failed/)
 +    assert.equal(h.memberRequests.length, lengthFirst ? 4 : 2)
@@ -1802,21 +1807,21 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +
 +test("owned member defaults/overrides lose identifiers, preserve auth and do not mutate shared model settings", async () => {
 +  const settings = {
-+    maxTokens: 1234, promptCacheKey: "session-cache",
-+    headers: { Authorization: "Bearer fixture", "chatgpt-account-id": "account-fixture", "x-api-key": "api-fixture", "x-opencode-session": "session-header", "x-pxpipe-debug": "1", "x-pxpipe-local-session": "local-header" },
++    maxTokens: 1234, affinity: "session-cache",
 +    providerOptions: { openai: { user: "local-user", safety_identifier: "local-safety", promptCacheKey: "local-cache", metadata: { sessionID: "local-meta" }, reasoningEffort: "high" }, scalar: "kept" },
-+    http: { body: { session_id: "local-session", previous_response_id: "local-response", metadata: { id: "local-meta" }, max_output_tokens: 1200 } },
++    http: { headers: { Authorization: "Bearer fixture", "chatgpt-account-id": "account-fixture", "x-api-key": "api-fixture", "x-opencode-session": "session-header", "x-pxpipe-debug": "1", "x-pxpipe-local-session": "local-header" },
++      body: { session_id: "local-session", previous_response_id: "local-response", metadata: { id: "local-meta" }, max_output_tokens: 1200 } },
 +  }
 +  const before = structuredClone(settings)
-+  const h = await harness({ memberOptions: settings, routeOptions: { promptCacheKey: "route-cache" } })
++  const h = await harness({ memberOptions: settings, routeOptions: { affinity: "route-cache" } })
 +  await h.call("council", { question: "sensitive question", members, strategy: "compare" })
 +  assert.deepEqual(settings, before)
 +  assert.ok(h.created.every((entry) => entry.title === "Council member"))
 +  for (const { request } of h.memberRequests) {
 +    assert.equal(request.maxTokens, 1234)
-+    assert.equal(request.headers.Authorization, "Bearer fixture")
-+    assert.equal(request.headers["chatgpt-account-id"], "account-fixture")
-+    assert.equal(request.headers["x-api-key"], "api-fixture")
++    assert.equal(request.http.headers.Authorization, "Bearer fixture")
++    assert.equal(request.http.headers["chatgpt-account-id"], "account-fixture")
++    assert.equal(request.http.headers["x-api-key"], "api-fixture")
 +    assert.equal(request.providerOptions.openai.reasoningEffort, "high")
 +    assert.equal(request.http.body.max_output_tokens, 1200)
 +    assert.doesNotMatch(JSON.stringify({ ...request, messages: [], model: { options: request.model.options } }), /local-|session-cache|session-header|route-cache|x-pxpipe|x-opencode/)
@@ -1977,10 +1982,10 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +  const seen = []
 +  const transports = { http: (wire, next) => next(HttpClientRequest.setHeader(wire, "x-hook", "preserved")), webSocket: () => {} }
 +  const h = await harness({
-+    preparedOptions: { headers: { "x-opencode-session-id": context.sessionID }, promptCacheKey: "session-cache" },
++    preparedOptions: { http: { headers: { "x-opencode-session-id": context.sessionID } }, affinity: "session-cache" },
 +    transportOptions: transports,
 +    sessionGenerate: (_, attempt) => Effect.succeed(attempt === 1
-+      ? { text: "partial", finishReason: { normalized: "length" } }
++      ? response("partial", "length")
 +      : '{"answer":"complete"}'),
 +  })
 +  await h.call("council", { question: "Q", members })
@@ -1989,8 +1994,8 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +  assert.equal(first.request, second.request)
 +  assert.equal(first.transport, transports)
 +  assert.equal(second.transport, transports)
-+  assert.equal(first.request.headers["x-opencode-session-id"], context.sessionID)
-+  assert.equal(first.request.promptCacheKey, "session-cache")
++  assert.equal(first.request.http.headers["x-opencode-session-id"], context.sessionID)
++  assert.equal(first.request.affinity, "session-cache")
 +  await Effect.runPromise(first.transport.http(HttpClientRequest.post("https://fixture.invalid"), (wire) => Effect.sync(() => seen.push(wire))))
 +  assert.equal(seen[0].headers["x-hook"], "preserved")
 +  assert.equal(first.request.maxTokens, 2400)
@@ -2061,7 +2066,7 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +  assert.equal(h.stockRequests.length,0)
 +})
 +test('distill discards two truncated responses and never writes a partial skill',async()=>{
-+  const h=await harness({messages:successfulHistory,sessionGenerate:()=>Effect.succeed({text:'partial',finishReason:{normalized:'length'}})})
++  const h=await harness({messages:successfulHistory,sessionGenerate:()=>Effect.succeed(response("partial", "length"))})
 +  await assert.rejects(h.call('distill_session',{action:'run'}),/complete answer \(length\)/)
 +  assert.equal(h.sessionRequests.length,2)
 +  assert.equal(h.sessionRequests[0].request,h.sessionRequests[1].request)
@@ -2069,7 +2074,7 @@ index 0000000000000000000000000000000000000000..e846a108bb9230ea990a07f2147d6666
 +  assert.equal(h.stockRequests.length,0)
 +})
 +for(const reason of ['unknown','content-filter','tool-calls']) test(`non-stop completion is rejected without retry: ${reason}`,async()=>{
-+  const h=await harness({messages:successfulHistory,sessionGenerate:()=>Effect.succeed({text:'partial',finishReason:{normalized:reason}})})
++  const h=await harness({messages:successfulHistory,sessionGenerate:()=>Effect.succeed(response("partial", reason))})
 +  await assert.rejects(h.call('distill_session',{}),/complete answer/)
 +  assert.equal(h.sessionRequests.length,1)
 +  assert.equal(h.writes.length,0)
@@ -2451,10 +2456,10 @@ index 0000000000000000000000000000000000000000..81080febf5e4ce6d85a8a652cc1cab9e
 +}
 diff --git a/.personalize/subagent-capabilities.test.mjs b/.personalize/subagent-capabilities.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5362200474bcb823ff46f6d3decdbf7051377ed1
+index 0000000000000000000000000000000000000000..eb9c986fe3c909b5541ef511c414a71517c7a912
 --- /dev/null
 +++ b/.personalize/subagent-capabilities.test.mjs
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,226 @@
 +import assert from "node:assert/strict"
 +import { readFileSync } from "node:fs"
 +import { createRequire, registerHooks, stripTypeScriptTypes } from "node:module"
@@ -2462,6 +2467,7 @@ index 0000000000000000000000000000000000000000..5362200474bcb823ff46f6d3decdbf70
 +import test from "node:test"
 +
 +const root = (process.env.PERSONALIZE_SOURCE ?? fileURLToPath(new URL("../", import.meta.url))).replaceAll("\\", "/").replace(/\/?$/, "/")
++await import(pathToFileURL(root + ".personalize/node-typescript.mjs").href)
 +const requireCore = createRequire(root + "packages/core/package.json")
 +const effectURL = process.env.PERSONALIZE_EFFECT ?? pathToFileURL(requireCore.resolve("effect")).href
 +const helperURL = pathToFileURL(root + "packages/core/src/personalize/subagent-capabilities.ts").href
@@ -2482,7 +2488,10 @@ index 0000000000000000000000000000000000000000..5362200474bcb823ff46f6d3decdbf70
 +    if (specifier === "./wildcard.js" && context.parentURL.endsWith("/util/wildcard.ts"))
 +      return { url: context.parentURL, shortCircuit: true }
 +    if (specifier.endsWith("/session/schema.js")) return { url: "fixture:session", shortCircuit: true }
-+    if (specifier.endsWith("/tool/runtime.js")) return { url: "fixture:runtime", shortCircuit: true }
++    if (specifier.endsWith("/tool/runtime.js"))
++      return { url: pathToFileURL(root + "packages/core/src/tool/runtime.ts").href, shortCircuit: true }
++    if (specifier === "../permission.js" && context.parentURL.endsWith("/tool/runtime.ts"))
++      return { url: "fixture:settlement", shortCircuit: true }
 +    if (specifier === "./tool.js" && context.parentURL.endsWith("/packages/schema/src/tool.ts"))
 +      return { url: context.parentURL, shortCircuit: true }
 +    return next(specifier, context)
@@ -2492,18 +2501,11 @@ index 0000000000000000000000000000000000000000..5362200474bcb823ff46f6d3decdbf70
 +      format: "module", shortCircuit: true,
 +      source: `import {Schema} from "effect"; export const SessionSchema = {ID: Schema.String};`,
 +    }
-+    if (url === "fixture:runtime") {
-+      let source = readFileSync(root + "packages/core/src/tool/runtime.ts", "utf8")
-+      source = source.replace(/^import .*from "@opencode\/ai\/effect"\r?$/m,
-+        `const annotationKeywords = new Set(["title", "description", "default", "examples", "readOnly", "writeOnly"]);
-+        ${readFileSync(root + "packages/ai/src/tool.ts", "utf8").match(/export const emptyInputJsonSchema =[\s\S]*?\r?\n\}/)[0].replace("export ", "")}
-+        class ToolFailure extends Error {}`)
-+      source = source.replace(/^import .*from "zod\/v4\/core"\r?$/m,
-+        "class $ZodType {}; const toJSONSchema = () => {throw new Error('Zod not exercised')}")
-+      return { format: "module", shortCircuit: true, source: stripTypeScriptTypes(source) }
-+    }
++    // Capabilities inspect schemas, never execute tools through the settlement adapter.
++    if (url === "fixture:settlement") return { format: "module", shortCircuit: true,
++      source: `export const Permission = new Proxy({}, { get() { throw new Error("unexpected permission settlement") } });` }
 +    if (url.endsWith(".ts"))
-+      return { format: "module", shortCircuit: true, source: stripTypeScriptTypes(readFileSync(new URL(url), "utf8")) }
++      return { format: "module", shortCircuit: true, source: stripTypeScriptTypes(readFileSync(new URL(url), "utf8"), { mode: "transform" }) }
 +    return next(url, context)
 +  },
 +})
