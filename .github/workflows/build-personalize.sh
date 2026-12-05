@@ -198,6 +198,23 @@ run_patch_tests() {
     echo "ERROR: patched unit tests FAILED -- refusing to build this ref"
     return 1
   fi
+  # These scenarios import the upstream runner fixture. Run only the two wire
+  # contracts, and fail closed if a rename/filter silently selects fewer tests.
+  local outbound=test/personalize-compaction-outbound.test.ts wire_log
+  if [ ! -f "packages/core/$outbound" ]; then
+    echo "ERROR: mandatory first-primary-request regression missing: $outbound"
+    return 1
+  fi
+  if ! wire_log="$(cd packages/core && NO_COLOR=1 bun run script/test.ts "$outbound" -t 'first primary request after compaction' 2>&1)"; then
+    printf '%s\n' "$wire_log"
+    echo "ERROR: summarize/usePrecomputed -> SessionRunner.ordinaryHistory FAILED; refusing to build"
+    return 1
+  fi
+  printf '%s\n' "$wire_log"
+  if ! grep -Eq '^[[:space:]]*2 pass[[:space:]]*$' <<<"$wire_log"; then
+    echo "ERROR: expected BOTH foreground and background outbound contracts to run"
+    return 1
+  fi
   if [ ! -f packages/server/test/personalize-permission-policy.test.ts ]; then
     echo "ERROR: mandatory permission HTTP regression missing"
     return 1

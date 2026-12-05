@@ -6162,10 +6162,12 @@ index 0000000000000000000000000000000000000000..ef90052cf69a02d149987d3459cc1269
 +}
 diff --git a/packages/core/src/personalize/patch-permission.ts b/packages/core/src/personalize/patch-permission.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ed86bfd977d4ee8acaca3259f0a80b2b99105fd8
+index 0000000000000000000000000000000000000000..130883c102f4db364573e9c63680a847375d41e4
 --- /dev/null
 +++ b/packages/core/src/personalize/patch-permission.ts
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,71 @@
++import { ToolFailure } from "@opencode/ai/effect"
++import { PatchApproval } from "./permission-hook"
 +import { Effect } from "effect"
 +import type { FileDiff } from "@opencode/schema/file-diff"
 +import type { Operation } from "@opencode/schema/personalize/permission-contract"
@@ -6182,6 +6184,20 @@ index 0000000000000000000000000000000000000000..ed86bfd977d4ee8acaca3259f0a80b2b
 +  updates: ReadonlyMap<string, { target: FileAccess.Target; content: string | null }>
 +}) {
 +  const needs: { target: FileAccess.Target; operation: Operation }[] = []
++  // No timer around writes. Only authorization before the first mutation may expire.
++  const approval = <A, E, R>(target: FileAccess.Target, operation: Operation, wait: Effect.Effect<A, E, R>) =>
++    Effect.suspend(() => {
++      const scope: { requestID?: Permission.ID } = {}
++      return wait.pipe(Effect.provideService(PatchApproval, scope), Effect.timeoutOrElse({
++        duration: "2 minutes",
++        orElse: () => Effect.logWarning("patch approval deadline expired", {
++          sessionID: deps.context.sessionID, callID: deps.context.id, requestID: scope.requestID, operation,
++        }).pipe(Effect.andThen(Effect.fail(new ToolFailure({ message:
++          `Patch ${operation} approval expired after 120s: ${target.resource}` +
++          (scope.requestID ? ` (${scope.requestID})` : "") + ". No files were written.",
++        })))),
++      }))
++    })
 +  const authorizeTarget = Effect.fnUntraced(function* (target: FileAccess.Target, operation?: Operation) {
 +    const key = FileAccess.key(target)
 +    const exists = deps.updates.has(key) ? deps.updates.get(key)!.content !== null
@@ -6189,10 +6205,10 @@ index 0000000000000000000000000000000000000000..ed86bfd977d4ee8acaca3259f0a80b2b
 +    const actual = operation ?? (exists ? "update" : "create")
 +    needs.push({ target, operation: actual })
 +    if (target.externalDirectory) {
-+      yield* deps.access.authorizeExternal([target], deps.context, filesystemMetadata([target], [actual], undefined, {
++      yield* approval(target, actual, deps.access.authorizeExternal([target], deps.context, filesystemMetadata([target], [actual], undefined, {
 +        filepath: target.absolute,
 +        parentDir: target.externalDirectory.directory,
-+      }))
++      })))
 +    }
 +    return target
 +  })
@@ -6209,7 +6225,7 @@ index 0000000000000000000000000000000000000000..ed86bfd977d4ee8acaca3259f0a80b2b
 +    return { target, resolveTarget }
 +  })
 +  const assert = Effect.fnUntraced(function* (targets: readonly FileAccess.Target[], files: readonly FileDiff.Info[]) {
-+    for (const need of needs) yield* deps.permission.assert({
++    for (const need of needs) yield* approval(need.target, need.operation, deps.permission.assert({
 +      action: "edit", resources: [need.target.resource], save: [FileAccess.always(need.target)],
 +      metadata: filesystemMetadata([need.target], [need.operation], undefined, {
 +        filepath: targets.map((target) => target.resource).join(", "),
@@ -6217,16 +6233,16 @@ index 0000000000000000000000000000000000000000..ed86bfd977d4ee8acaca3259f0a80b2b
 +        files,
 +      }),
 +      ...Permission.invocation(deps.context),
-+    })
++    }))
 +  })
 +  return { prepare, assert }
 +}
 diff --git a/packages/core/src/personalize/permission-hook.ts b/packages/core/src/personalize/permission-hook.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..d5ec1096f42af180f549fd534d60f96c5f407186
+index 0000000000000000000000000000000000000000..907541d2ce294457335e623800864c1bfd846e03
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-hook.ts
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,22 @@
 +import { Context } from "effect"
 +import type { Permission } from "../permission.js"
 +
@@ -6243,6 +6259,12 @@ index 0000000000000000000000000000000000000000..d5ec1096f42af180f549fd534d60f96c
 +export const ProjectApprovalAction = Context.Reference<string | undefined>("@personalize/ProjectApprovalAction", {
 +  defaultValue: () => undefined,
 +})
++
++// Only patch approval calls install this scope. Track the wire ID in case a
++// failed policy commit renews the request while the original waiter is alive.
++export const PatchApproval = Context.Reference<{ requestID?: Permission.ID } | undefined>(
++  "@personalize/PatchApproval", { defaultValue: () => undefined },
++)
 diff --git a/packages/core/src/personalize/permission-node.ts b/packages/core/src/personalize/permission-node.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..6359a96a04f601d590d4cc08e31e5d6b7cc9502b
@@ -6844,10 +6866,10 @@ index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b25
 +}
 diff --git a/packages/core/src/personalize/permission-runtime.ts b/packages/core/src/personalize/permission-runtime.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c33343ee5a
+index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006fc260d5ae
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-runtime.ts
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,432 @@
 +import { Deferred, Effect, Semaphore } from "effect"
 +import { readFacts, withFacts, type Facts } from "@opencode/schema/personalize/permission-policy"
 +import type { Reply as PolicyReply, InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
@@ -6860,7 +6882,7 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +import { PermissionPolicy } from "../permission/policy.js"
 +import { SessionGrant } from "../permission/session-grant.js"
 +import { makePermissionPolicy, type Pending } from "./permission-policy"
-+import { CurrentPermission, ProjectApprovalAction } from "./permission-hook"
++import { CurrentPermission, PatchApproval, ProjectApprovalAction } from "./permission-hook"
 +import { PermissionBinding } from "./permission-node.js"
 +export { permissionNode } from "./permission-node.js"
 +export { InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
@@ -6873,6 +6895,7 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +type PendingEntry = {
 +  readonly request: Request
 +  readonly agent?: Input["agent"]
++  readonly patchApproval?: { requestID?: Request["id"] }
 +  readonly deferred: Deferred.Deferred<void, Declined | Corrected>
 +}
 +export type PolicyError = CorePermission.NotFoundError | SessionErrors.NotFoundError | InvalidPolicyError
@@ -6934,6 +6957,9 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +  const originalInputs = new Map<Request["id"], Input>()
 +  const lineage = new Map<Request["id"], Request["id"]>()
 +  const claiming = new Set<Request["id"]>()
++  // A claimed "ask" is unavailable to writers, but has not been settled.
++  // Keep its read projection visible to independently hydrating clients.
++  const reservedAsks = new Map<Request["id"], PendingEntry>()
 +  const cancelled = new Set<Request["id"]>()
 +
 +  const policy = makePermissionPolicy({
@@ -7023,8 +7049,9 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +        claimed.push({ item: item.pending, entry, root: lineage.get(item.pending.request.id) ?? item.pending.request.id,
 +          input: originalInputs.get(item.pending.request.id), effect: item.effect })
 +      }
-+      for (const { item, root } of claimed) {
++      for (const { item, root, entry, effect } of claimed) {
 +        claiming.add(root)
++        if (effect === "ask") reservedAsks.set(item.request.id, entry)
 +        options.pending.delete(item.request.id)
 +        originalInputs.delete(item.request.id)
 +      }
@@ -7048,8 +7075,10 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +        })
 +        for (let i = 0; i < claimed.length; i++) {
 +          if (claimed[i].effect === "ask") {
-+            const { item, entry, input } = claimed[i]
++            const { item, entry, input, root } = claimed[i]
++            if (closed || cancelled.has(root)) continue
 +            options.pending.set(item.request.id, entry)
++            reservedAsks.delete(item.request.id)
 +            if (input) originalInputs.set(item.request.id, input)
 +            continue
 +          }
@@ -7064,9 +7093,17 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +        }
 +        const renewed: PendingEntry[] = []
 +        for (const { item, entry, input, root } of claimed) {
++          const stillAsking = reservedAsks.delete(item.request.id)
 +          if (cancelled.has(root)) {
 +            yield* Deferred.fail(entry.deferred, options.declined())
 +            lineage.delete(item.request.id)
++            continue
++          }
++          if (stillAsking) {
++            // No Replied event went out for this request; do not orphan its
++            // visible ID on a failed partial write. No grant was committed.
++            options.pending.set(item.request.id, entry)
++            if (input) originalInputs.set(item.request.id, input)
 +            continue
 +          }
 +          let id = options.makeID()
@@ -7075,6 +7112,7 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +          const next = { ...entry, request: { ...entry.request, id } }
 +          lineage.delete(item.request.id)
 +          lineage.set(id, root)
++          if (entry.patchApproval) entry.patchApproval.requestID = id
 +          options.pending.set(id, next)
 +          if (input) originalInputs.set(id, { ...input, id })
 +          renewed.push(next)
@@ -7086,7 +7124,8 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +            Effect.catchCause(() => Effect.void),
 +          )
 +      })), Effect.ensuring(Effect.sync(() => {
-+        for (const { root } of claimed) {
++        for (const { root, item } of claimed) {
++          reservedAsks.delete(item.request.id)
 +          claiming.delete(root)
 +          cancelled.delete(root)
 +        }
@@ -7125,13 +7164,20 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +  const create = (request: Request, agent?: Input["agent"]) => Effect.uninterruptible(
 +    Effect.gen(function* () {
 +      const deferred = yield* Deferred.make<void, Declined | Corrected>()
-+      const item = { request: snapshot(request), agent, deferred }
++      const patchApproval = yield* PatchApproval
++      const item = { request: snapshot(request), agent, deferred, patchApproval }
 +      if (options.isClosed()) {
 +        yield* Deferred.fail(deferred, options.declined())
 +        return item
 +      }
-+      if (options.pending.has(request.id))
++      if (options.pending.has(request.id) || reservedAsks.has(request.id))
 +        return yield* Effect.die(new Error(`Duplicate pending permission ID: ${request.id}`))
++      if (patchApproval) {
++        patchApproval.requestID = request.id
++        yield* Effect.logInfo("patch awaiting permission", {
++          sessionID: request.sessionID, callID: request.source?.id, requestID: request.id, action: request.action,
++        })
++      }
 +      options.pending.set(request.id, item)
 +      yield* options.bus.publish(options.events.Asked, snapshot(item.request)).pipe(
 +        Effect.onError(() => Effect.sync(() => options.pending.delete(request.id))),
@@ -7158,7 +7204,7 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +
 +  const ask: typeof original.ask = (input) => Effect.suspend(() => {
 +    const value = encoded({ ...input, id: input.id ?? options.makeID() })
-+    if (originalInputs.has(value.id!) || options.pending.has(value.id!))
++    if (originalInputs.has(value.id!) || options.pending.has(value.id!) || reservedAsks.has(value.id!))
 +      return Effect.die(new Error(`Duplicate pending permission ID: ${value.id}`))
 +    originalInputs.set(value.id!, value)
 +    return invoke(original.ask(value), value, true).pipe(
@@ -7170,31 +7216,46 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +  })
 +  const assert: typeof original.assert = (input) => Effect.suspend(() => {
 +    const value = encoded({ ...input, id: input.id ?? options.makeID() })
-+    if (originalInputs.has(value.id!) || options.pending.has(value.id!))
++    if (originalInputs.has(value.id!) || options.pending.has(value.id!) || reservedAsks.has(value.id!))
 +      return Effect.die(new Error(`Duplicate pending permission ID: ${value.id}`))
 +    originalInputs.set(value.id!, value)
-+    return invoke(original.assert(value), value, true).pipe(
++    return Effect.flatMap(PatchApproval, (patchScope) => invoke(original.assert(value), value, true).pipe(
 +      Effect.ensuring(Effect.sync(() => {
 +        if (claiming.has(value.id!)) cancelled.add(value.id!)
++        reservedAsks.delete(value.id!)
 +        originalInputs.delete(value.id!)
 +        for (const [id, root] of lineage) {
 +          if (root !== value.id) continue
++          reservedAsks.delete(id)
 +          options.pending.delete(id)
 +          originalInputs.delete(id)
 +          lineage.delete(id)
 +        }
 +      })),
-+    )
++      // Stock removes an interrupted waiter silently. Previously hydrated clients
++      // also need the retirement event (including a renewed ID); do not invoke
++      // reply("reject"), which could decline sibling requests.
++      Effect.onInterrupt(() => patchScope?.requestID ? options.bus.publish(options.events.Replied, {
++        sessionID: value.sessionID, requestID: patchScope.requestID, reply: "reject",
++      }).pipe(Effect.asVoid, Effect.catchCause(() => Effect.void)) : Effect.void),
++    ))
 +  })
 +  const assertNotDenied: typeof original.assertNotDenied = (input) =>
 +    invoke(original.assertNotDenied(encoded(input)), input, false)
 +  const allows: typeof original.allows = (input) =>
 +    invoke(original.allows(encoded(input)), input, false)
-+  const get: typeof original.get = (id) => original.get(id).pipe(Effect.map(snapshot))
-+  const list: typeof original.list = () => original.list().pipe(Effect.map(snapshot))
-+  const forSession: typeof original.forSession = (id) => original.forSession(id).pipe(Effect.map(snapshot))
++  const get: typeof original.get = (id) => Effect.sync(() =>
++    snapshot((options.pending.get(id) ?? reservedAsks.get(id))?.request))
++  const visibleRequests = (sessionID?: Request["sessionID"]) =>
++    [...options.pending.values(), ...reservedAsks.values()].flatMap(({ request }) =>
++      sessionID === undefined || request.sessionID === sessionID ? [snapshot(request)] : [])
++  const list: typeof original.list = () => Effect.sync(() => visibleRequests())
++  const forSession: typeof original.forSession = (id) => Effect.sync(() => visibleRequests(id))
 +
-+  const reply = (input: Omit<CorePermission.ReplyInput, "reply"> & { readonly reply: Reply }) => exclusive(
++  const reply = (input: Omit<CorePermission.ReplyInput, "reply"> & { readonly reply: Reply }) => Effect.suspend(() =>
++    reservedAsks.has(input.requestID)
++      ? Effect.fail(options.invalidPolicy("A policy change is in progress; retry this permission reply."))
++      : exclusive(
 +    Effect.gen(function* () {
 +      if (closed) return yield* options.missingRequest(input.requestID)
 +      const plan = yield* policy.reply(input.requestID, input.reply, callbacks)
@@ -7214,7 +7275,7 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +        guard()
 +      }))
 +    }),
-+  )
++  ))
 +  const close = exclusive(Effect.gen(function* () {
 +    if (closed) return
 +    closed = true
@@ -7226,6 +7287,7 @@ index 0000000000000000000000000000000000000000..024e5d6d0ff00570a317d2609caaa6c3
 +      options.pending.clear()
 +      originalInputs.clear()
 +      lineage.clear()
++      reservedAsks.clear()
 +      claiming.clear()
 +      cancelled.clear()
 +      policy.close()
@@ -7464,14 +7526,15 @@ index 0000000000000000000000000000000000000000..655e18271098ee5144a03e5228ad06db
 +})
 diff --git a/packages/core/test/permission/personalize.integration.test.ts b/packages/core/test/permission/personalize.integration.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..258f4fef36db973d5c9b5b031e9976f7efab2c01
+index 0000000000000000000000000000000000000000..9ef3aa6f94f9b541327ec333b58742bf780f24de
 --- /dev/null
 +++ b/packages/core/test/permission/personalize.integration.test.ts
-@@ -0,0 +1,1306 @@
+@@ -0,0 +1,1388 @@
 +import { expect, test } from "bun:test"
 +import { existsSync } from "node:fs"
 +import path from "node:path"
 +import { Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
++import { TestClock } from "effect/testing"
 +import { Agent } from "@opencode/core/agent"
 +import { FileAccess } from "@opencode/core/file-access"
 +import { FileMutation } from "@opencode/core/file-mutation"
@@ -7622,14 +7685,17 @@ index 0000000000000000000000000000000000000000..258f4fef36db973d5c9b5b031e9976f7
 +  }),
 +)
 +
-+it.effect("patch waits for create approval before writing", () =>
++for (const [expire, external] of [[true, true], [true, false], [false, false]] as const)
++it.effect(`PatchTool: ${external ? "external_directory" : "edit"} create approval ${expire ? "expires without writing or leaking the lock" : "just before deadline writes once"}`, () =>
 +  withTempDir((tmp) => Effect.gen(function* () {
 +    yield* setup([{ action: "*", resource: "*", effect: "allow" }])
 +    const service = yield* Permission.Service
 +    const bus = yield* Bus.Service
 +    const asked = yield* Deferred.make<Permission.Request>()
++    const retired: string[] = []
 +    const unsubscribe = yield* bus.listen((event) => event.type === Permission.Event.Asked.type
-+      ? Deferred.succeed(asked, event.data as Permission.Request).pipe(Effect.asVoid) : Effect.void)
++      ? Deferred.succeed(asked, event.data as Permission.Request).pipe(Effect.asVoid) : event.type === Permission.Event.Replied.type
++        ? Effect.sync(() => { retired.push((event.data as { requestID: string }).requestID) }) : Effect.void)
 +    yield* Effect.addFinalizer(() => unsubscribe)
 +    const file = path.join(tmp.path, "wsltest.md")
 +    yield* Effect.gen(function* () {
@@ -7638,20 +7704,37 @@ index 0000000000000000000000000000000000000000..258f4fef36db973d5c9b5b031e9976f7
 +      const fiber = yield* executeTool(registry, {
 +        ...toolIdentity, sessionID: Session.ID.make("ses_test"), agent: Agent.ID.make("test"),
 +        call: { type: "tool-call", id: "call_create", name: "patch", input: {
-+          patchText: "*** Begin Patch\n*** Add File: wsltest.md\n+test\n*** End Patch",
++          patchText: `*** Begin Patch\n*** Add File: ${file}\n+test\n*** End Patch`,
 +        } },
 +      }).pipe(Effect.forkScoped)
 +      const request = yield* Deferred.await(asked).pipe(Effect.timeout("5 seconds"))
-+      expect(request.action).toBe("edit")
++      expect(request.action).toBe(external ? "external_directory" : "edit")
 +      expect(readFacts(request)).toMatchObject({ operations: ["create"], paths: [file] })
 +      expect(existsSync(file)).toBe(false)
-+      yield* service.reply({ requestID: request.id, reply: "once" })
-+      expect((yield* Fiber.join(fiber)).status).toBe("completed")
-+      expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("test\n")
++      yield* Effect.yieldNow
++      yield* TestClock.adjust("119 seconds")
++      expect(fiber.pollUnsafe()).toBeUndefined()
++      expect((yield* service.get(request.id))?.id).toBe(request.id)
++      if (expire) {
++        yield* TestClock.adjust("2 seconds")
++        expect(fiber.pollUnsafe()).toBeDefined()
++        const result = yield* Fiber.join(fiber)
++        expect(result).toMatchObject({ status: "error", error: { message: expect.stringContaining("approval expired") } })
++        expect(retired).toEqual([request.id])
++        expect(yield* service.forSession(request.sessionID)).toEqual([])
++        expect(Exit.isFailure(yield* Effect.exit(service.reply({ requestID: request.id, reply: "once" })))).toBe(true)
++        expect(existsSync(file)).toBe(false)
++        // Prove the failed patch released the real per-path lock.
++        yield* (yield* FileMutation.Service).withLock([file])(Effect.void)
++      } else {
++        yield* service.reply({ requestID: request.id, reply: "once" })
++        expect((yield* Fiber.join(fiber)).status).toBe("completed")
++        expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("test\n")
++      }
 +    }).pipe(Effect.provide(AppNodeBuilder.build(
 +      LayerNode.group([Tool.node, FileAccess.node, FileMutation.node, Formatter.node, Flag.node]),
 +      [
-+        Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })))),
++        Location.node.replace(Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(external ? path.join(tmp.path, "workspace") : tmp.path) })))),
 +        Config.node.replace(Config.testLayer()),
 +        Permission.node.replace(Layer.succeed(Permission.Service, service)),
 +      ],
@@ -8624,6 +8707,67 @@ index 0000000000000000000000000000000000000000..258f4fef36db973d5c9b5b031e9976f7
 +      yield* first.service.reply({ requestID: renewed[0].id, reply: { scope: "session", policy } })
 +      yield* Fiber.join(first.fiber)
 +      expect(yield* first.service.allows(assertion(unknown))).toBe(true)
++    }),
++  )
++}
++
++it.effect("Permission.batch -> list/forSession: a partial policy stays visible to a second reader throughout commit", () =>
++  Effect.gen(function* () {
++    yield* setup()
++    const { service, request, fiber } = yield* waitForRequest({
++      action: "edit", operations: ["create"], paths: ["/project/new.ts"], directories: ["/project"],
++    })
++    const bus = yield* Bus.Service
++    const entered = yield* Deferred.make<void>()
++    const resume = yield* Deferred.make<void>()
++    const off = yield* bus.listen((event) => event.type === SessionEvent.Permissions.type
++      ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(resume))) : Effect.void)
++    yield* Effect.addFinalizer(() => off)
++    const reply = yield* service.reply({ requestID: request.id, reply: { scope: "session", policy: "R=S*" } })
++      .pipe(Effect.forkScoped)
++    const during = yield* Effect.gen(function* () {
++      yield* Deferred.await(entered).pipe(Effect.timeout("5 seconds"))
++      return [yield* service.list(), yield* service.forSession(request.sessionID),
++        yield* service.forSession(Session.ID.make("ses_unrelated"))]
++    }).pipe(Effect.ensuring(Deferred.succeed(resume, undefined)))
++    yield* Fiber.join(reply)
++    expect(during.map((list) => list.map((item) => item.id))).toEqual([[request.id], [request.id], []])
++    expect((yield* service.forSession(request.sessionID)).map((item) => item.id)).toEqual([request.id])
++    expect(fiber.pollUnsafe()).toBeUndefined()
++    yield* service.reply({ requestID: request.id, reply: "once" })
++    yield* Fiber.join(fiber)
++    expect(yield* service.list()).toEqual([])
++  }),
++)
++
++for (const cancel of [false, true]) {
++  it.effect(`Permission.batch: partial write failure ${cancel ? "drops a cancelled ask" : "preserves the visible ID"}`, () =>
++    Effect.gen(function* () {
++      yield* setup()
++      const { service, request, fiber } = yield* waitForRequest({
++        action: "edit", operations: ["create"], paths: ["/project/new.ts"], directories: ["/project"],
++      })
++      yield* Effect.yieldNow
++      yield* service.allows(assertion())
++      const bus = yield* Bus.Service
++      let observed: unknown
++      yield* bus.project(SessionEvent.Permissions, () => Effect.gen(function* () {
++        const visible = (yield* service.get(request.id))?.id
++        // The same projector can list the ask but cannot consume its reservation.
++        observed = [visible, Exit.isFailure(yield* Effect.exit(service.reply({ requestID: request.id, reply: "once" })))]
++        if (cancel) yield* Fiber.interrupt(fiber)
++        return yield* Effect.die(new Error("injected partial write failure"))
++      }))
++      expect(Exit.isFailure(yield* Effect.exit(service.reply({
++        requestID: request.id, reply: { scope: "session", policy: "R=S*" },
++      })))).toBe(true)
++      expect(observed).toEqual([request.id, true])
++      expect((yield* service.list()).map((entry) => entry.id)).toEqual(cancel ? [] : [request.id])
++      if (!cancel) {
++        expect(fiber.pollUnsafe()).toBeUndefined()
++        yield* service.reply({ requestID: request.id, reply: "once" })
++        yield* Fiber.join(fiber)
++      }
 +    }),
 +  )
 +}
@@ -12860,14 +13004,15 @@ index 0000000000000000000000000000000000000000..590ce840a15a4a4028b96f9667941840
 +}
 diff --git a/packages/core/test/personalize/title-runner-fixture.ts b/packages/core/test/personalize/title-runner-fixture.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..fdd8b74b749d8f59dda4c3d89ffd04d1e1c7d548
+index 0000000000000000000000000000000000000000..aaef146a1e56a53f064e28152766ef59b1328bde
 --- /dev/null
 +++ b/packages/core/test/personalize/title-runner-fixture.ts
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,118 @@
 +import { expect } from "bun:test"
 +import { Deferred, Effect, Fiber, Stream } from "effect"
 +import { TestLLM } from "@opencode/ai/testing"
 +import { Bus } from "@opencode/core/bus"
++import { SessionRunner } from "@opencode/core/session/runner/index"
 +import { SessionEvent } from "@opencode/core/session/event"
 +import { dateTitle } from "../../src/personalize/session-naming"
 +
@@ -12883,7 +13028,7 @@ index 0000000000000000000000000000000000000000..fdd8b74b749d8f59dda4c3d89ffd04d1
 +  )
 +})
 +
-+export const beginTitleScenario = Effect.fnUntraced(function* (
++const beginTitleScenario = Effect.fnUntraced(function* (
 +  s: import("../session-runner.test").Scenario, prepare: Fixture["prepareTitleGeneration"], sessionID: Fixture["sessionID"],
 +) {
 +  yield* prepare
@@ -12892,10 +13037,34 @@ index 0000000000000000000000000000000000000000..fdd8b74b749d8f59dda4c3d89ffd04d1
 +  return yield* watchPseudonym(sessionID)
 +})
 +
-+// Only the two scenarios with personalized prompt, retry and title expectations.
++// Keep the four runner title scenarios together at one registration point.
 +export function titleRunnerScenarios({
 +  scenario, prepareTitleGeneration, sessionID, invalidRequest, providerRejected,
 +}: Fixture) {
++  scenario("generates the title while the first model step is still running", function* (s) {
++    const renamed = yield* beginTitleScenario(s, prepareTitleGeneration, sessionID)
++    const runner = yield* SessionRunner.Service
++    const fiber = yield* runner.drain({ sessionID, at: { _tag: "Fresh", forced: true } }).pipe(Effect.forkChild)
++    yield* Fiber.join(renamed)
++
++    const session = yield* s.session.get(sessionID)
++    expect(session.title).toBe(`${dateTitle(session.time.created)}-Brief`)
++    expect(fiber.pollUnsafe()).toBeUndefined()
++    yield* Fiber.interrupt(fiber)
++  })
++
++  scenario("does not automatically replace an existing session title", function* (s) {
++    yield* prepareTitleGeneration
++    yield* s.session.rename({ sessionID, title: "Manual title" })
++    yield* s.admit("Follow-up prompt")
++    yield* s.llm.push(TestLLM.text("Assistant response", "text-response"))
++
++    yield* s.resume
++
++    expect(s.requests).toHaveLength(1)
++    expect((yield* s.session.get(sessionID)).title).toBe("Manual title")
++  })
++
 +  scenario("coalesces title generation while a request is active", function* (s) {
 +    yield* prepareTitleGeneration
 +    const titleStarted = yield* Deferred.make<void>()
@@ -13286,6 +13455,103 @@ index 0000000000000000000000000000000000000000..9fd92c6df2b4f6ac9b6c5cdb95788b91
 +      </text>
 +    </box>
 +  }}</Show>
++}
+diff --git a/packages/core/src/personalize/ordinary-history.ts b/packages/core/src/personalize/ordinary-history.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6bb1f41310ac82593bd7cf206334b46dc3b49d56
+--- /dev/null
++++ b/packages/core/src/personalize/ordinary-history.ts
+@@ -0,0 +1,31 @@
++import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm"
++import { Effect } from "effect"
++import type { Database } from "../database/database.js"
++import { SessionHistory } from "../session/history.js"
++import type { SessionMessage } from "../session/message.js"
++import type { SessionSchema } from "../session/schema.js"
++import { SessionMessageTable as row } from "../session/sql.js"
++
++// Only project ordinary requests. Native windows, summary writers and the
++// threshold estimator retain their own history semantics.
++export const ordinaryHistory = Effect.fn("SessionRunner.ordinaryHistory")(function* (
++  db: Database.Interface["db"], sessionID: SessionSchema.ID, messages: readonly SessionMessage.Info[],
++) {
++  const checkpoint = messages[0]
++  if (checkpoint?.type !== "compaction" || checkpoint.status !== "completed" ||
++      SessionHistory.isNativeCompaction(checkpoint)) return messages
++  const { recent: _recent, ...metadata } = checkpoint.metadata ?? {}
++  // Use session sequence, not keepID: the anchor of a background summary can
++  // be an answered turn, and a summary with zero retention has no anchor.
++  const same = eq(row.session_id, sessionID)
++  const boundary = db.select({ seq: row.seq }).from(row).where(and(same, eq(row.id, checkpoint.id)))
++  const answered = db.select({ seq: row.seq }).from(row).where(and(
++    same, eq(row.type, "assistant"), lt(row.seq, boundary),
++    sql`json_extract(${row.data}, '$.finish') in ('stop', 'content-filter')`,
++  )).orderBy(desc(row.seq)).limit(1)
++  const rows = yield* db.select().from(row).where(and(
++    same, eq(row.type, "user"), lt(row.seq, boundary), gt(row.seq, sql`coalesce((${answered}), -1)`),
++  )).orderBy(asc(row.seq)).all().pipe(Effect.orDie)
++  const pending = yield* SessionHistory.decodeMessageRows(db, rows)
++  return [{ ...checkpoint, metadata }, ...pending, ...messages.slice(1)]
++})
+diff --git a/packages/core/test/personalize-compaction-outbound.test.ts b/packages/core/test/personalize-compaction-outbound.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..57e1ac0e10a8a03c0c1187124662585a6787abd8
+--- /dev/null
++++ b/packages/core/test/personalize-compaction-outbound.test.ts
+@@ -0,0 +1,54 @@
++import { expect } from "bun:test"
++import { TestLLM } from "@opencode/ai/testing"
++import { SessionCompaction } from "@opencode/core/session/compaction"
++import { Deferred, Effect, Stream } from "effect"
++import { scenario, sessionID } from "./session-runner.test"
++
++for (const background of [false, true]) {
++  const path = background ? "usePrecomputed" : "summarize"
++  scenario(`${path} -> runStep.ordinaryHistory: first primary request after compaction`, function* (s) {
++    const compaction = yield* SessionCompaction.Service
++    yield* compaction.transform((editor) => editor.configure({ background, buffer: 100_000 }))
++    const old = `RAW_ANSWER_${path}`
++    const pending = `PENDING_USER_${path}`
++    const summary = `## Objective\n- CHECKPOINT_${path}`
++    const previous = `RETIRED_CHECKPOINT_${path}`
++    yield* s.llm.push(TestLLM.text("Ancient answer", "ancient"), TestLLM.text(`## Objective\n- ${previous}`, "retired"))
++    yield* s.runPrompt("Ancient raw prompt")
++    yield* s.session.compact({ sessionID })
++    yield* s.resume
++    s.requests.length = 0
++    const written = yield* Deferred.make<void>()
++    const writer = Stream.fromIterable(TestLLM.text(summary, "summary")).pipe(
++      Stream.ensuring(Deferred.succeed(written, undefined)),
++    )
++    yield* s.llm.push(TestLLM.textWithUsage(old, "old-answer", 101_000), writer)
++    yield* s.runPrompt("Answered earlier")
++    // If the held summary is discarded, a second writer will consume the ordinary
++    // response and change the request count. Do not let a foreground fallback pass.
++    if (background) yield* Deferred.await(written).pipe(Effect.timeout("5 seconds"))
++    expect(s.requests.length).toBe(background ? 2 : 1)
++    yield* s.llm.push(TestLLM.text("Answered now", "new-answer"))
++    const user = yield* s.runPrompt(pending)
++    expect(s.requests.length).toBe(3)
++    const [, writerRequest, ordinary] = s.requests
++    expect(JSON.stringify(writerRequest.messages)).toContain("## Objective")
++    expect(JSON.stringify(writerRequest.messages).includes(pending)).toBe(!background)
++    const wire = JSON.stringify(ordinary.messages)
++    expect(wire).toContain(`CHECKPOINT_${path}`)
++    expect(wire).not.toContain(previous)
++    expect(wire).not.toContain(old)
++    expect(wire).not.toContain("<recent-context>")
++    expect(wire.split(pending).length - 1).toBe(1)
++    expect(ordinary.messages.filter((m) => m.id === user.id)).toMatchObject([
++      { role: "user", content: [{ type: "text", text: pending }] },
++    ])
++    yield* compaction.transform((editor) => editor.configure({ auto: false }))
++    yield* s.llm.push(TestLLM.text("Follow-up answered", "followup"))
++    const followup = yield* s.runPrompt("Legitimate later turn")
++    expect(s.requests[3].messages.filter((m) => m.id === followup.id)).toMatchObject([
++      { role: "user", content: [{ type: "text", text: "Legitimate later turn" }] },
++    ])
++    expect(JSON.stringify(s.requests[3].messages)).toContain("Answered now")
++  })
 +}
 diff --git a/packages/app/src/session/requests/permission-machine.node.test.mjs b/packages/app/src/session/requests/permission-machine.node.test.mjs
 new file mode 100644
@@ -16012,10 +16278,10 @@ index d6acd8d4e3fa509ae1366e1d7ef167021975b242..d16a4012a6788192c9d3ebf6b3601f75
      const database = yield* Database.Service
      yield* database.db
 diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
-index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..123116a082f12a8295ba9d4865c28cd1fe6e1cb0 100644
+index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..7202b22fe47f0f579e4abda2d63401f685e70799 100644
 --- a/packages/core/test/session-runner.test.ts
 +++ b/packages/core/test/session-runner.test.ts
-@@ -1006,19 +1006,8 @@ const prepareTitleGeneration = Effect.gen(function* () {
+@@ -1006,108 +1006,6 @@ const prepareTitleGeneration = Effect.gen(function* () {
  
 -const watchRename = Effect.fnUntraced(function* (sessionID: Session.ID) {
 -  const bus = yield* Bus.Service
@@ -16028,26 +16294,34 @@ index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..123116a082f12a8295ba9d4865c28cd1
 -})
 -
 +export { scenario, prepareTitleGeneration, sessionID, invalidRequest, providerRejected, type Scenario }
-+import { dateTitle } from "../src/personalize/session-naming"
-+import { beginTitleScenario, titleRunnerScenarios } from "./personalize/title-runner-fixture"
++import { titleRunnerScenarios } from "./personalize/title-runner-fixture"
  describe("SessionRunnerLLM", () => {
-   scenario("generates the title while the first model step is still running", function* (s) {
+-  scenario("generates the title while the first model step is still running", function* (s) {
 -    yield* prepareTitleGeneration
 -
 -    yield* s.admit("First prompt")
 -    yield* s.llm.push(TestLLM.text("Generated title", "text-title"), Stream.never)
 -    const renamed = yield* watchRename(sessionID)
-+    const renamed = yield* beginTitleScenario(s, prepareTitleGeneration, sessionID)
-     const runner = yield* SessionRunner.Service
-@@ -1027,3 +1016,5 @@ describe("SessionRunnerLLM", () => {
- 
+-    const runner = yield* SessionRunner.Service
+-    const fiber = yield* runner.drain({ sessionID, at: { _tag: "Fresh", forced: true } }).pipe(Effect.forkChild)
+-    yield* Fiber.join(renamed)
+-
 -    expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
-+    const session = yield* s.session.get(sessionID)
-+    expect(session.title).toBe(`${dateTitle(session.time.created)}-Brief`)
-+    expect(fiber.pollUnsafe()).toBeUndefined()
-     yield* Fiber.interrupt(fiber)
-@@ -1043,71 +1034,3 @@ describe("SessionRunnerLLM", () => {
- 
+-    yield* Fiber.interrupt(fiber)
+-  })
+-
+-  scenario("does not automatically replace an existing session title", function* (s) {
+-    yield* prepareTitleGeneration
+-    yield* s.session.rename({ sessionID, title: "Manual title" })
+-    yield* s.admit("Follow-up prompt")
+-    yield* s.llm.push(TestLLM.text("Assistant response", "text-response"))
+-
+-    yield* s.resume
+-
+-    expect(s.requests).toHaveLength(1)
+-    expect((yield* s.session.get(sessionID)).title).toBe("Manual title")
+-  })
+-
 -  scenario("coalesces title generation while a request is active", function* (s) {
 -    yield* prepareTitleGeneration
 -
@@ -16118,6 +16392,19 @@ index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..123116a082f12a8295ba9d4865c28cd1
 -    expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
 -  })
 +  titleRunnerScenarios({ scenario, prepareTitleGeneration, sessionID, invalidRequest, providerRejected })
+ 
+@@ -2721,2 +2619,3 @@ describe("SessionRunnerLLM", () => {
+   scenario("moves the epoch at compaction and narrates later changes", function* (s) {
++    yield* s.llm.push(TestLLM.text("Answered first", "epoch-first"))
+     yield* s.runPrompt("First")
+@@ -3817,5 +3716,6 @@ describe("SessionRunnerLLM", () => {
+     expect(userTexts(s.requests[0]).at(-1)).toContain("## Objective")
+-    expect(userTexts(s.requests[1])).toHaveLength(1)
++    expect(userTexts(s.requests[1])).toHaveLength(2)
+     expect(userTexts(s.requests[1])[0]).toContain("<summary>\n## Objective\n- Preserve the task\n</summary>")
+-    expect(userTexts(s.requests[1])[0]).toContain(`[User]: ${"Recent exact request ".repeat(180)}`)
++    expect(userTexts(s.requests[1])[0]).not.toContain("<recent-context>")
++    expect(userTexts(s.requests[1])[1]).toBe("Recent exact request ".repeat(180))
  
 diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
 index 6200f7a482dbdac9641575961ea61468e8547795..ab7706d9d7630d881d90ea72062d3ad8784ebb4c 100644
@@ -16260,3 +16547,24 @@ index 5c9553d47d03f6f53d95b160becbda7c4c36ad62..e2380f7b88080be9d2aaa6cd9dcf6d73
 +    setup.dispose()
 +  }
 +})
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+index e9f18f5ce6a3c12da1f1a12b1669e01d46b9fe57..7147790fa3a0eae7f2c05192a1b70bcc49044dab 100644
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -19,6 +19,7 @@ import { SessionInbox } from "../inbox.js"
+ import { SessionBackground } from "../background.js"
+ import { Job } from "../../job.js"
+ import { SessionHistory } from "../history.js"
++import { ordinaryHistory } from "../../personalize/ordinary-history.js"
+ import { SessionModelRequest } from "../model-request.js"
+ import { SessionModelTransport } from "../model-transport.js"
+ import { SessionMessage } from "../message.js"
+@@ -266,7 +267,7 @@ const layer = Layer.effect(
+           model: loaded.model,
+           tools: loaded.tools,
+           initial: loaded.initial,
+-          messages: loaded.messages,
++          messages: yield* ordinaryHistory(db, sessionID, loaded.messages),
+         })
+         const prepared = yield* context.request
+           .primary({

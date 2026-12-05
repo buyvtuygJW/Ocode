@@ -2723,10 +2723,10 @@ index d6acd8d4e3fa509ae1366e1d7ef167021975b242..d16a4012a6788192c9d3ebf6b3601f75
      const database = yield* Database.Service
      yield* database.db
 diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
-index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..123116a082f12a8295ba9d4865c28cd1fe6e1cb0 100644
+index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..7202b22fe47f0f579e4abda2d63401f685e70799 100644
 --- a/packages/core/test/session-runner.test.ts
 +++ b/packages/core/test/session-runner.test.ts
-@@ -1006,19 +1006,8 @@ const prepareTitleGeneration = Effect.gen(function* () {
+@@ -1006,108 +1006,6 @@ const prepareTitleGeneration = Effect.gen(function* () {
  
 -const watchRename = Effect.fnUntraced(function* (sessionID: Session.ID) {
 -  const bus = yield* Bus.Service
@@ -2739,26 +2739,34 @@ index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..123116a082f12a8295ba9d4865c28cd1
 -})
 -
 +export { scenario, prepareTitleGeneration, sessionID, invalidRequest, providerRejected, type Scenario }
-+import { dateTitle } from "../src/personalize/session-naming"
-+import { beginTitleScenario, titleRunnerScenarios } from "./personalize/title-runner-fixture"
++import { titleRunnerScenarios } from "./personalize/title-runner-fixture"
  describe("SessionRunnerLLM", () => {
-   scenario("generates the title while the first model step is still running", function* (s) {
+-  scenario("generates the title while the first model step is still running", function* (s) {
 -    yield* prepareTitleGeneration
 -
 -    yield* s.admit("First prompt")
 -    yield* s.llm.push(TestLLM.text("Generated title", "text-title"), Stream.never)
 -    const renamed = yield* watchRename(sessionID)
-+    const renamed = yield* beginTitleScenario(s, prepareTitleGeneration, sessionID)
-     const runner = yield* SessionRunner.Service
-@@ -1027,3 +1016,5 @@ describe("SessionRunnerLLM", () => {
- 
+-    const runner = yield* SessionRunner.Service
+-    const fiber = yield* runner.drain({ sessionID, at: { _tag: "Fresh", forced: true } }).pipe(Effect.forkChild)
+-    yield* Fiber.join(renamed)
+-
 -    expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
-+    const session = yield* s.session.get(sessionID)
-+    expect(session.title).toBe(`${dateTitle(session.time.created)}-Brief`)
-+    expect(fiber.pollUnsafe()).toBeUndefined()
-     yield* Fiber.interrupt(fiber)
-@@ -1043,71 +1034,3 @@ describe("SessionRunnerLLM", () => {
- 
+-    yield* Fiber.interrupt(fiber)
+-  })
+-
+-  scenario("does not automatically replace an existing session title", function* (s) {
+-    yield* prepareTitleGeneration
+-    yield* s.session.rename({ sessionID, title: "Manual title" })
+-    yield* s.admit("Follow-up prompt")
+-    yield* s.llm.push(TestLLM.text("Assistant response", "text-response"))
+-
+-    yield* s.resume
+-
+-    expect(s.requests).toHaveLength(1)
+-    expect((yield* s.session.get(sessionID)).title).toBe("Manual title")
+-  })
+-
 -  scenario("coalesces title generation while a request is active", function* (s) {
 -    yield* prepareTitleGeneration
 -
@@ -2829,6 +2837,19 @@ index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..123116a082f12a8295ba9d4865c28cd1
 -    expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
 -  })
 +  titleRunnerScenarios({ scenario, prepareTitleGeneration, sessionID, invalidRequest, providerRejected })
+ 
+@@ -2721,2 +2619,3 @@ describe("SessionRunnerLLM", () => {
+   scenario("moves the epoch at compaction and narrates later changes", function* (s) {
++    yield* s.llm.push(TestLLM.text("Answered first", "epoch-first"))
+     yield* s.runPrompt("First")
+@@ -3817,5 +3716,6 @@ describe("SessionRunnerLLM", () => {
+     expect(userTexts(s.requests[0]).at(-1)).toContain("## Objective")
+-    expect(userTexts(s.requests[1])).toHaveLength(1)
++    expect(userTexts(s.requests[1])).toHaveLength(2)
+     expect(userTexts(s.requests[1])[0]).toContain("<summary>\n## Objective\n- Preserve the task\n</summary>")
+-    expect(userTexts(s.requests[1])[0]).toContain(`[User]: ${"Recent exact request ".repeat(180)}`)
++    expect(userTexts(s.requests[1])[0]).not.toContain("<recent-context>")
++    expect(userTexts(s.requests[1])[1]).toBe("Recent exact request ".repeat(180))
  
 diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
 index 6200f7a482dbdac9641575961ea61468e8547795..ab7706d9d7630d881d90ea72062d3ad8784ebb4c 100644
@@ -2971,3 +2992,24 @@ index 5c9553d47d03f6f53d95b160becbda7c4c36ad62..e2380f7b88080be9d2aaa6cd9dcf6d73
 +    setup.dispose()
 +  }
 +})
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+index e9f18f5ce6a3c12da1f1a12b1669e01d46b9fe57..7147790fa3a0eae7f2c05192a1b70bcc49044dab 100644
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -19,6 +19,7 @@ import { SessionInbox } from "../inbox.js"
+ import { SessionBackground } from "../background.js"
+ import { Job } from "../../job.js"
+ import { SessionHistory } from "../history.js"
++import { ordinaryHistory } from "../../personalize/ordinary-history.js"
+ import { SessionModelRequest } from "../model-request.js"
+ import { SessionModelTransport } from "../model-transport.js"
+ import { SessionMessage } from "../message.js"
+@@ -266,7 +267,7 @@ const layer = Layer.effect(
+           model: loaded.model,
+           tools: loaded.tools,
+           initial: loaded.initial,
+-          messages: loaded.messages,
++          messages: yield* ordinaryHistory(db, sessionID, loaded.messages),
+         })
+         const prepared = yield* context.request
+           .primary({

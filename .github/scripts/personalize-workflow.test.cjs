@@ -398,6 +398,7 @@ function runRegressions(scenario, target = '', science = 'off', transparency = '
     'packages/core/test/session/content-guards.test.ts',
     'packages/core/test/session-model-request-hooks.test.ts',
     'packages/core/test/session-title.test.ts',
+    'packages/core/test/personalize-compaction-outbound.test.ts',
     'packages/core/test/permission.test.ts',
     'packages/core/test/permission/personalize.integration.test.ts',
     'packages/core/test/tool-patch.test.ts',
@@ -440,6 +441,9 @@ function runRegressions(scenario, target = '', science = 'off', transparency = '
         echo "CALL bun $*" >&2
         if [[ "${scenario}" == package-typecheck && "$PWD" == */packages/${target} && "$*" == "run typecheck:tsc" ]]; then return 1; fi
         if [[ "${scenario}" == failure && "$*" == *"${path.basename(target)}"* ]]; then return 1; fi
+        if [[ "$*" == *personalize-compaction-outbound.test.ts* ]]; then
+          if [[ "${scenario}" == unselected ]]; then echo ' 0 pass'; else echo ' 2 pass'; fi
+        fi
         return 0
       }
       node() {
@@ -494,6 +498,11 @@ test('the pre-build gate runs all owned regressions with Effect resolved from co
   assert.match(result.calls, /CALL node --import \.\/\.personalize\/node-typescript\.mjs --experimental-transform-types --test /);
 });
 
+for (const state of ['missing', 'failure', 'unselected']) {
+  test(`${state} ordinary compaction payload gate blocks release`, () => {
+    assert.match(runRegressions(state, 'packages/core/test/personalize-compaction-outbound.test.ts').output, /RESULT 1/);
+  });
+}
 test('a failed CLI/build-adapter typecheck blocks the pre-build gate', () => {
   const result = runRegressions('failure', 'typecheck:tsc');
   assert.match(result.output, /RESULT 1/);
