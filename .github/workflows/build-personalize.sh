@@ -215,6 +215,16 @@ run_patch_tests() {
     echo "ERROR: expected BOTH foreground and background outbound contracts to run"
     return 1
   fi
+  # This fixture installs the shipped step decorator on the real session runner.
+  # Its only permission override is local to this isolated test process.
+  local guard=test/personalize-call-guard.test.ts preload=test/fixture/call-guard-preload.ts
+  if [[ ! -f "packages/core/$guard" || ! -f "packages/core/$preload" ]] ||
+     ! wire_log="$(cd packages/core && NO_COLOR=1 bun run script/test.ts --preload "./$preload" "$guard" -t 'v15 references:' 2>&1)" ||
+     ! grep -Eq '^[[:space:]]*2 pass[[:space:]]*$' <<<"$wire_log"; then
+    printf 'ERROR: v15 call-reference guard regressions failed\n%s\n' "$wire_log"
+    return 1
+  fi
+  printf '%s\n' "$wire_log"
   if [ ! -f packages/server/test/personalize-permission-policy.test.ts ]; then
     echo "ERROR: mandatory permission HTTP regression missing"
     return 1

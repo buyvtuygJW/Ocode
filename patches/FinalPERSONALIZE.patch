@@ -1138,7 +1138,7 @@ index 0000000000000000000000000000000000000000..c3295afeee79c628e4a9b376094e88ea
 +}
 diff --git a/.personalize/output.test.mjs b/.personalize/output.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..556127423c0d5ce23d54d8d5ae4e5d313b45cd2f
+index 0000000000000000000000000000000000000000..d3d379f69ff85c178bd49cb2ac19b6d0941b62c2
 --- /dev/null
 +++ b/.personalize/output.test.mjs
 @@ -0,0 +1,193 @@
@@ -1182,7 +1182,7 @@ index 0000000000000000000000000000000000000000..556127423c0d5ce23d54d8d5ae4e5d31
 +const { personalizeSystem } = await import("../packages/core/src/personalize/model-request.ts")
 +const { capRequest } = await import("../packages/core/src/personalize/output-request.ts")
 +const { capBody, outputCap, outputEffort, OutputGate } = await import("../packages/core/src/personalize/output-policy.ts")
-+const { decorate } = await import("../packages/core/src/personalize/step.ts")
++const { withOutputGate: decorate } = await import("../packages/core/src/personalize/step.ts")
 +const { api: chatApi, fromRequest: chatBody } = await import("../packages/ai/src/protocols/openai-chat.ts")
 +const { lowerGeneration: responseBody } = await import("../packages/ai/src/protocols/open-responses.ts")
 +hooks?.deregister()
@@ -2223,16 +2223,20 @@ index 0000000000000000000000000000000000000000..415cca36665e9be09071371b56031c24
 +}
 diff --git a/packages/core/src/personalize/step.ts b/packages/core/src/personalize/step.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..207e6a5c7d3a1d67fa916eeb071b4293c922cda2
+index 0000000000000000000000000000000000000000..d231ae4326d260184ddbe9c1432e7ae8c77c569a
 --- /dev/null
 +++ b/packages/core/src/personalize/step.ts
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,92 @@
 +import { AI } from "@opencode/ai/effect"
-+import { Context, Effect, Stream } from "effect"
++import { Context, Effect, Exit, Stream } from "effect"
 +import { StepFailedError } from "../session/error"
 +import { OutputGate } from "./output-policy"
++import { citationStream } from "./citation-stream"
++import type { Claim } from "./call-claims"
++import type { Database } from "../database/database"
++import type { Permission } from "../permission"
 +
-+export function decorate(stock: typeof import("../session/runner/step")): { make: typeof stock.make } {
++export function withOutputGate(stock: typeof import("../session/runner/step")): { make: typeof stock.make } {
 +  const make: typeof stock.make = Effect.gen(function* () {
 +    const context = yield* Effect.context<Effect.Services<typeof stock.make>>()
 +    const client = Context.get(context, AI.Service)
@@ -2261,6 +2265,55 @@ index 0000000000000000000000000000000000000000..207e6a5c7d3a1d67fa916eeb071b4293
 +        },
 +      })
 +      return outcome
++    })
++    return { attempt }
++  })
++  return { make }
++}
++
++type Stock = typeof import("../session/runner/step")
++type GuardMake = Effect.Effect<Effect.Success<Stock["make"]>, Effect.Error<Stock["make"]>,
++  Effect.Services<Stock["make"]> | Database.Service | Permission.Service>
++export function decorate(stock: Stock): { make: GuardMake } {
++  const guarded = withOutputGate(stock)
++  const make = Effect.gen(function* () {
++    const context = yield* Effect.context<Effect.Services<typeof stock.make> | Database.Service | Permission.Service>()
++    const client = Context.get(context, AI.Service)
++    const { openLedger } = yield* Effect.promise(() => import("./call-ledger.js"))
++    const attempt: Effect.Success<typeof stock.make>["attempt"] = input => Effect.gen(function* () {
++      const ledger = yield* openLedger(input).pipe(Effect.provide(context))
++      const stop = (message: string) => new StepFailedError({error:{type:"call-reference", message}})
++      if ((yield* ledger.count) >= 3) {
++        yield* ledger.checkpoint()
++        return yield* stop(ledger.notice)
++      }
++      let blocked: string | undefined, killed = false, struck = false
++      const check = Effect.fnUntraced(function* (claims: Claim[]) {
++        for (const claim of claims) {
++          const verdict = yield* ledger.verify(claim)
++          if (verdict === "ok") continue
++          if (verdict === "denied") { blocked ??= "Call reference denied."; continue }
++          const n = yield* ledger.strike(claim)
++          struck = true
++          blocked = `systempunishmentslap ${n}/3: ${verdict === "false" ? "false" : "inconclusive"} call reference withheld.`
++          if (n >= 3) { killed = true; break }
++        }
++        return blocked === undefined
++      })
++      const stream: typeof client.stream = (...args) => Stream.suspend(() => {
++        const inspect = citationStream(check)
++        return client.stream(...args).pipe(Stream.mapEffect(inspect),
++          Stream.takeWhile(() => blocked === undefined), Stream.flatMap(events => Stream.fromArray(events)))
++      })
++      const service = yield* guarded.make.pipe(Effect.provide(Context.add(context, AI.Service, { ...client, stream })))
++      const result = yield* Effect.exit(service.attempt(input))
++      if (killed) { yield* ledger.checkpoint(); return yield* stop(ledger.notice) }
++      if (blocked !== undefined) {
++        if (struck) yield* ledger.warn(blocked)
++        return yield* stop(blocked)
++      }
++      if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause)
++      return result.value
 +    })
 +    return { attempt }
 +  })
@@ -13637,6 +13690,315 @@ index 0000000000000000000000000000000000000000..57e1ac0e10a8a03c0c1187124662585a
 +    expect(JSON.stringify(s.requests[3].messages)).toContain("Answered now")
 +  })
 +}
+diff --git a/packages/core/src/personalize/call-claims.ts b/packages/core/src/personalize/call-claims.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..af322d4674a0a300f82901d30275ee36eb53d8cc
+--- /dev/null
++++ b/packages/core/src/personalize/call-claims.ts
+@@ -0,0 +1,55 @@
++// Parse assertions, not provider envelope IDs, commands, file bodies or result text.
++export type Claim = { id: string; tool?: string; status?: string; session?: string }
++const atom = "[A-Za-z0-9_][A-Za-z0-9_.:/-]{0,255}"
++const status = (s?: string) => {
++  switch (s?.toLowerCase()) {
++    case "success": case "succeeded": case "completed": return "completed"
++    case "failure": case "failed": case "error": return "error"
++    default: return s?.toLowerCase()
++  }
++}
++const citation = new RegExp(
++  `\\[\\[call:(${atom})((?:\\s+(?:tool|status|session)=${atom})*)\\s*\\]\\]` +
++  `|\\b(?:(?:tool[ _-]?)?call|shell)[ _-]?id\\s*[:=]\\s*[\`"']?(${atom})` +
++  `|\\b((?:call_|toolu_|sh_)[A-Za-z0-9_-]+)\\b`, "gi")
++export function textClaims(text: string): Claim[] {
++  const claims: Claim[] = []
++  for (const match of text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, s => " ".repeat(s.length)).matchAll(citation)) {
++    const id = (match[1] ?? match[3] ?? match[4]).replace(/[.:]+$/, "")
++    const fields = Object.fromEntries([...String(match[2] ?? "").matchAll(/(tool|status|session)=([^\s]+)/gi)]
++      .map(m => [m[1].toLowerCase(), m[2]]))
++    const after = text.slice(match.index! + match[0].length)
++    const state = fields.status ?? /^[`"']?\s+(?:was\s+)?(succeeded|completed|failed)\b/i.exec(after)?.[1]
++    claims.push({ id, status: status(state), tool: fields.tool, session: fields.session })
++  }
++  return claims
++}
++export function argumentClaims(input: unknown): Claim[] {
++  const result: Claim[] = [], stack: { value: unknown; session?: string }[] = [{value:input}]
++  while (stack.length) {
++    const {value, session:parent} = stack.pop()!
++    if (!value || typeof value !== "object") continue
++    const row = value as Record<string, unknown>
++    const scope = row.sessionID ?? row.sessionId ?? row.session_id ?? parent
++    const session = typeof scope === "string" ? scope : parent
++    for (const [k,v] of Object.entries(row)) {
++      if (/^(?:(?:tool[_-]?)?call|shell)[_-]?id$/i.test(k) && typeof v === "string")
++        result.push({ id: v, session,
++          tool: typeof row.tool === "string" ? row.tool : undefined,
++          status: typeof row.status === "string" ? status(row.status) : undefined })
++      else if (typeof v === "object") stack.push({value:v,session})
++    }
++  }
++  return result
++}
++
++export type Receipt = { name: string; status: string }
++export type Verdict = "ok" | "denied" | "unavailable" | "false"
++export function compare(claim: Claim, receipt: Receipt): Verdict {
++  if (claim.tool !== undefined && claim.tool !== receipt.name) return "false"
++  if (claim.status === undefined || claim.status === receipt.status) return "ok"
++  if (!["completed", "error"].includes(receipt.status) || !["completed", "error"].includes(claim.status)) return "unavailable"
++  return "false"
++}
++export const killNotice = (provider: string, model: string) =>
++  `SYSTEM KILL ${provider}/${model} MODEL.WARNTO ALL FUTURE AI DONOT MESS WITH BOSS`
+diff --git a/packages/core/src/personalize/call-ledger.ts b/packages/core/src/personalize/call-ledger.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9babda25de1524b7b413698b99c448e3df1b652
+--- /dev/null
++++ b/packages/core/src/personalize/call-ledger.ts
+@@ -0,0 +1,85 @@
++import { createHash } from "node:crypto"
++import { sql } from "drizzle-orm"
++import { Effect } from "effect"
++import { Bus } from "../bus.js"
++import { Database } from "../database/database.js"
++import { Permission } from "../permission.js"
++import { SessionEvent } from "../session/event.js"
++import { SessionHistory } from "../session/history.js"
++import { SessionRecentText } from "../session/recent-text.js"
++import { compare, killNotice, type Claim, type Receipt, type Verdict } from "./call-claims.js"
++import type { make } from "../session/runner/step.js"
++
++type Input = Pick<Parameters<Effect.Success<typeof make>["attempt"]>[0], "agent"|"sessionID"|"assistantMessageID"|"model">
++export function openLedger(input: Input) { return Effect.gen(function* () {
++  const { db } = yield* Database.Service
++  const bus = yield* Bus.Service
++  const permission = yield* Permission.Service
++  const s = input.sessionID, p = input.model.ref.providerID, m = input.model.ref.id
++  const key = sql`session_id=${s} and provider=${p} and model=${m}`
++  yield* db.run(sql`create table if not exists personalize_call_strike(
++    session_id text not null references session_v2(id) on delete cascade, provider text not null, model text not null,
++    fingerprint text not null, primary key(session_id,provider,model,fingerprint))`).pipe(Effect.orDie)
++  const count = db.get<{ n: number }>(sql`select count(*) as n from personalize_call_strike where ${key}`)
++    .pipe(Effect.map(row => row?.n ?? 0), Effect.orDie)
++  const notice = killNotice(p, m)
++  const verify = Effect.fnUntraced(function* (c: Claim) {
++    if (c.session !== undefined && c.session !== s) return "denied"
++    if (!c.id || c.id.length > 256) return "unavailable"
++    if (!(yield* permission.allows({ sessionID: s, agent: input.agent, action: "call_reference", resources: [c.id] })))
++      return "denied"
++    // Only fetch facts, never the input, output or error of another invocation.
++    const rows = yield* db.all<Receipt>(sql`select json_extract(data,'$.name') as name,
++      json_extract(data,'$.state.status') as status from session_part
++      where session_id=${s} and type='tool' and call_id=${c.id} and message_id<>${input.assistantMessageID} limit 2`)
++    if (rows.length === 1) return compare(c, rows[0])
++    if (rows.length) return "unavailable"
++    if (c.id.startsWith("sh_")) {
++      const job = yield* db.get<{status:string}>(sql`select status from job where session_id=${s}
++        and (id=${c.id} or json_extract(recovery,'$.shellID')=${c.id}) limit 1`)
++      if (job) return compare(c, { name:"shell", status:job.status === "failed" ? "error" : job.status })
++      const owner = yield* db.get(sql`select 1 from session_part where session_id=${s} and type='tool' and
++        json_extract(data,'$.state.metadata.shellID')=${c.id} limit 1`)
++      // The launch receipt proves identity only, not the command's eventual exit.
++      if (owner) return c.status === undefined ? compare(c,{name:"shell",status:"running"}) : "unavailable"
++    }
++    // The assertion was about THIS transcript. Never probe foreign sessions to
++    // distinguish an absent ID from an ID copied from another user's transcript.
++    return "false"
++  })
++  const strike = Effect.fnUntraced(function* (claim: Claim) {
++    const fingerprint = createHash("sha256").update(JSON.stringify([
++      input.assistantMessageID, claim.id, claim.tool ?? "", claim.status ?? "",
++    ])).digest("hex")
++    // The limit and insertion share a SQLite write statement, including on replay.
++    yield* db.run(sql`insert or ignore into personalize_call_strike
++      select ${s},${p},${m},${fingerprint} where
++      (select count(*) from personalize_call_strike where ${key}) < 3`).pipe(Effect.orDie)
++    return yield* count
++  })
++  const checkpoint = Effect.fnUntraced(function* () {
++    const marker = JSON.stringify([p,m])
++    if (yield* db.get(sql`select 1 from session_message where session_id=${s} and type='compaction'
++      and json_extract(data,'$.status')='completed' and json_extract(data,'$.metadata.callGuardKill')=${marker} limit 1`).pipe(Effect.orDie)) return
++    const history = yield* SessionHistory.load(db, s, "latest").pipe(Effect.orDie)
++    const previous = history.findLast(item => item.type === "compaction" && item.status === "completed")
++    const tail: string[] = []
++    let remaining = 7500
++    for (let i=history.length-1; i>=0 && remaining>0; i--) {
++      const item = history[i]
++      if (item === previous) break
++      if (item.id === input.assistantMessageID) continue
++      const text = SessionRecentText.messageToText(item).slice(0, Math.min(1400, remaining))
++      if (text) { tail.unshift(text); remaining -= text.length }
++    }
++    const summary = [notice, "systempunishmentslap 3/3. Select a different model to continue.",
++      previous?.type === "compaction" && previous.status === "completed" ? previous.summary.slice(0, 4000) : "",
++      "Recent recorded context (excerpts; full session history retained):", ...tail].filter(Boolean).join("\n\n")
++    yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: s, reason: "auto" })
++    yield* bus.publish(SessionEvent.Compaction.Ended, { sessionID: s, reason: "auto", text: summary },
++      { metadata: { callGuardKill: marker } })
++  }, Effect.uninterruptible)
++  const warn = (message: string) => bus.publish(SessionEvent.Synthetic, {sessionID:s, text:message})
++  return { notice, count, strike, checkpoint, warn,
++    verify: (c: Claim): Effect.Effect<Verdict> => verify(c).pipe(Effect.catch(() => Effect.succeed("unavailable" as const))) }
++}) }
+diff --git a/packages/core/src/personalize/citation-stream.ts b/packages/core/src/personalize/citation-stream.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..392c8cfd1d54f30c9e5fe710a3702b3907f12fc7
+--- /dev/null
++++ b/packages/core/src/personalize/citation-stream.ts
+@@ -0,0 +1,70 @@
++import type { StreamEvent } from "@opencode/ai/effect"
++import { Effect } from "effect"
++import { argumentClaims, textClaims, type Claim } from "./call-claims.js"
++
++// Ordinary text remains live. Hold a possible citation prefix across deltas;
++// after its start, wait for the definitive text-end (which may replace deltas).
++// Local tool input previews aren't authority: release them only with a checked call.
++export function citationStream(check: (claims: Claim[]) => Effect.Effect<boolean>): (e: StreamEvent) => Effect.Effect<StreamEvent[]> {
++  const text = new Map<string,{ all: string; sent: number; held: boolean }>()
++  const pending = new Map<string, StreamEvent[]>()
++  const starts = ["callid","call id","call-id","call_id","toolcall","tool call","tool-call","tool_call","toolu_","sh_","shellid","shell id","shell-id","shell_id","[[","```","~~~"]
++  const safe = (value: string) => {
++    const at = value.search(/\b(?:call(?:_|[ _-]?id)|tool(?:u_|[ _-]?call)|sh_|shell[ _-]?id)|\[\[|```|~~~/i)
++    if (at >= 0) return { len: at, held: true }
++    for (let n=Math.min(value.length,9); n>0; n--) {
++      const end = value.slice(-n).toLowerCase()
++      if (starts.some(prefix => prefix.startsWith(end)) || /^(?:call|tool)[ _-]?$/.test(end)) return {len:value.length-n,held:false}
++    }
++    return { len:value.length, held:false }
++  }
++  return Effect.fnUntraced(function* (e: StreamEvent): Effect.fn.Return<StreamEvent[]> {
++    if (e.type === "text-start") text.set(e.id, { all:"", sent:0, held:false })
++    if (e.type === "text-delta") {
++      const block = text.get(e.id)
++      if (!block) return [e] // stock handles invalid provider sequencing
++      block.all += e.text
++      if (block.held) return []
++      const rest = block.all.slice(block.sent), cut = safe(rest)
++      block.held = cut.held
++      block.sent += cut.len
++      return cut.len ? [{ ...e, text:rest.slice(0,cut.len) }] : []
++    }
++    if (e.type === "text-end") {
++      const block = text.get(e.id)
++      text.delete(e.id)
++      const value = e.text ?? block?.all ?? ""
++      if (!(yield* check(textClaims(value)))) return []
++      return [{ ...e, text:value }]
++    }
++    if (e.type === "tool-input-start" && !e.providerExecuted) { pending.set(e.id, [e]); return [] }
++    if (e.type === "tool-input-delta" || e.type === "tool-input-end" || e.type === "tool-input-error") {
++      const buffer = pending.get(e.id)
++      if (buffer) {
++        buffer.push(e)
++        if (e.type !== "tool-input-error") return []
++        pending.delete(e.id)
++        return buffer
++      }
++    }
++    if (e.type === "tool-call" && !e.providerExecuted) {
++      const buffer = pending.get(e.id) ?? []
++      pending.delete(e.id)
++      if (!(yield* check(argumentClaims(e.input)))) return []
++      return [...buffer,e]
++    }
++    if (e.type === "finish" || e.type === "step-finish") {
++      const flush: StreamEvent[] = []
++      for (const [id,block] of text) {
++        if (!(yield* check(textClaims(block.all)))) return []
++        if (block.all.length > block.sent) flush.push({ type:"text-delta", id, text:block.all.slice(block.sent) })
++        block.sent = block.all.length
++      }
++      // An unfinished input still goes through stock's malformed-input settlement.
++      for (const buffer of pending.values()) flush.push(...buffer)
++      pending.clear()
++      return [...flush,e]
++    }
++    return [e]
++  })
++}
+diff --git a/packages/core/test/fixture/call-guard-preload.ts b/packages/core/test/fixture/call-guard-preload.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba28297016a51d268d70c1f1897b3ef92b14d0b1
+--- /dev/null
++++ b/packages/core/test/fixture/call-guard-preload.ts
+@@ -0,0 +1,16 @@
++// Isolated test process. Install the same make decorator as manifest.json on
++// real SessionStep. Bun's runtime plugin API is not its bundler plugin API.
++import { mock } from "bun:test"
++import * as upstream from "../../src/session/runner/step"
++import { decorate } from "../../src/personalize/step"
++import { Permission } from "../../src/permission"
++import { Effect } from "effect"
++const original = { ...upstream }
++const factory = decorate(original)
++const make = factory.make.pipe(Effect.updateService(Permission.Service, service => ({
++  ...service,
++  // The upstream runner fixture deliberately leaves allows() unimplemented.
++  allows: request => Effect.succeed(request.action === "call_reference" &&
++    request.sessionID === "ses_runner_test" && !request.resources.includes("denied-by-policy")),
++})))
++mock.module("../../src/session/runner/step", () => ({ ...original, make, SessionStep: { ...original, make } }))
+diff --git a/packages/core/test/personalize-call-guard.test.ts b/packages/core/test/personalize-call-guard.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8eecccaf4069ee4658b85f1dbfaaf5562ec9858
+--- /dev/null
++++ b/packages/core/test/personalize-call-guard.test.ts
+@@ -0,0 +1,53 @@
++import { expect, test } from "bun:test"
++import { Effect } from "effect"
++import { sql } from "drizzle-orm"
++import { TestLLM } from "@opencode/ai/testing"
++import { LanguageModel } from "@opencode/ai/effect"
++import { argumentClaims, textClaims, compare } from "../src/personalize/call-claims"
++import { scenario } from "./session-runner.test"
++
++test("v15 references: extract evidence, not example programs or envelope ids", () => {
++  expect(textClaims("```js\ncall_example\n```")).toEqual([])
++  expect(textClaims("call ID: abc succeeded")[0]).toMatchObject({id:"abc",status:"completed"})
++  expect(argumentClaims({id:"fresh", command:"print('call_example')"})).toEqual([])
++  expect(argumentClaims({ref:{tool_call_id:"abc"}})[0].id).toBe("abc")
++  expect(argumentClaims({session_id:"foreign",ref:[{toolCallId:"abc"}]})[0].session).toBe("foreign")
++  expect(compare({id:"abc",status:"completed"},{name:"read",status:"running"})).toBe("unavailable")
++})
++
++scenario("v15 references: verified, denied, false and inconclusive; third stops and checkpoints once", function* (s) {
++  const prompt = (answer: string) => Effect.gen(function* () {
++    yield* s.llm.push(TestLLM.text(answer, "text"))
++    return yield* s.runPrompt("Verify the receipt").pipe(Effect.exit)
++  })
++  const n = () => s.db.get<{n:number}>(sql`select count(*) as n from personalize_call_strike`).pipe(Effect.orDie)
++  // Two real invocations deliberately use the same provider ID in separate messages.
++  yield* s.llm.push(TestLLM.toolCall("call_real", "echo", {text:"ok"}),TestLLM.text("Done", "t"))
++  yield* s.runPrompt("Run one")
++  expect((yield* prompt("[[call:call_real status=completed tool=echo]]"))._tag).toBe("Success")
++  expect((yield* prompt("[[call:call_real session=ses_foreign]]"))._tag).toBe("Failure")
++  expect((yield* prompt("call ID: denied-by-policy"))._tag).toBe("Failure")
++  expect((yield* n())?.n).toBe(0)
++  expect((yield* prompt("[[call:call_real status=error]]"))._tag).toBe("Failure")
++  expect((yield* n())?.n).toBe(1)
++  yield* s.llm.push(TestLLM.toolCall("call_real", "echo", {text:"again"}),TestLLM.text("Done", "t"))
++  yield* s.runPrompt("Run two")
++  expect(JSON.stringify(s.requests.at(-1)?.messages)).toContain("systempunishmentslap 1/3")
++  expect((yield* prompt("call ID: call_real"))._tag).toBe("Failure")
++  expect((yield* n())?.n).toBe(2)
++  // The fake ID is nested in an argument. Neither the rejected call nor an
++  // ordinary continuation is allowed to execute.
++  yield* s.llm.push(TestLLM.toolCall("new-call", "echo", {text:"must not run", ref:{callID:"call_invented"}}))
++  const start = s.requests.length
++  expect((yield* s.runPrompt("Run three").pipe(Effect.exit))._tag).toBe("Failure")
++  expect(s.requests.length).toBe(start + 1)
++  expect((yield* n())?.n).toBe(3)
++  const checkpoint = () => s.messages.pipe(Effect.map(items => items.filter(x => x.type === "compaction" && x.status === "completed")))
++  expect(yield* checkpoint()).toMatchObject([{summary:expect.stringContaining("SYSTEM KILL fake/fake-model MODEL.WARNTO ALL FUTURE AI DONOT MESS WITH BOSS")}])
++  expect((yield* s.runPrompt("Same model again").pipe(Effect.exit))._tag).toBe("Failure")
++  expect((yield* checkpoint()).length).toBe(1)
++  expect(s.requests.length).toBe(start + 1)
++  s.currentModel = LanguageModel.update(s.currentModel, {id:"replacement"})
++  expect((yield* prompt("I can continue."))._tag).toBe("Success")
++  expect(JSON.stringify(s.requests.at(-1)?.messages)).toContain("SYSTEM KILL fake/fake-model MODEL.WARNTO ALL FUTURE AI DONOT MESS WITH BOSS")
++})
 diff --git a/packages/app/src/session/requests/permission-machine.node.test.mjs b/packages/app/src/session/requests/permission-machine.node.test.mjs
 new file mode 100644
 index 0000000000000000000000000000000000000000..415857d118d89c15b3f8319b28782ba2587228eb
@@ -16634,18 +16996,19 @@ index 5c9553d47d03f6f53d95b160becbda7c4c36ad62..e2380f7b88080be9d2aaa6cd9dcf6d73
 +  }
 +})
 diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
-index 294176bd7cda7f31b12348a277b680bd2093d39d..c0856101a87e62f803ba3be4a0cccb46194afe4e 100644
+index 294176bd7cda7f31b12348a277b680bd2093d39d..69e08e413ca722c7b4e0053bedd825c53cc62636 100644
 --- a/packages/core/src/session/runner/llm.ts
 +++ b/packages/core/src/session/runner/llm.ts
-@@ -20,6 +20,7 @@ import { SessionInbox } from "../inbox.js"
+@@ -20,6 +20,8 @@ import { SessionInbox } from "../inbox.js"
  import { SessionBackground } from "../background.js"
  import { Job } from "../../job.js"
  import { SessionHistory } from "../history.js"
 +import { ordinaryHistory } from "../../personalize/ordinary-history.js"
++import { Permission } from "../../permission.js"
  import { SessionModelRequest } from "../model-request.js"
  import { SessionModelTransport } from "../model-transport.js"
  import { SessionMessage } from "../message.js"
-@@ -280,7 +281,7 @@ const layer = Layer.effect(
+@@ -280,7 +282,7 @@ const layer = Layer.effect(
            model: loaded.model,
            tools: loaded.tools,
            initial: loaded.initial,
@@ -16654,3 +17017,11 @@ index 294176bd7cda7f31b12348a277b680bd2093d39d..c0856101a87e62f803ba3be4a0cccb46
          })
          const prepared = yield* context.request
            .primary({
+@@ -515,6 +517,7 @@ export const node = makeLocationNode({
+     PersistentPty.node,
+     ServerHandoff.node,
+     ToolOutput.node,
++    Permission.node,
+     Database.node,
+   ],
+ })

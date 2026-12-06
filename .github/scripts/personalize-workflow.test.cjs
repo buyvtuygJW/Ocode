@@ -399,6 +399,8 @@ function runRegressions(scenario, target = '', science = 'off', transparency = '
     'packages/core/test/session-model-request-hooks.test.ts',
     'packages/core/test/session-title.test.ts',
     'packages/core/test/personalize-compaction-outbound.test.ts',
+    'packages/core/test/personalize-call-guard.test.ts',
+    'packages/core/test/fixture/call-guard-preload.ts',
     'packages/core/test/permission.test.ts',
     'packages/core/test/permission/personalize.integration.test.ts',
     'packages/core/test/tool-patch.test.ts',
@@ -441,7 +443,7 @@ function runRegressions(scenario, target = '', science = 'off', transparency = '
         echo "CALL bun $*" >&2
         if [[ "${scenario}" == package-typecheck && "$PWD" == */packages/${target} && "$*" == "run typecheck:tsc" ]]; then return 1; fi
         if [[ "${scenario}" == failure && "$*" == *"${path.basename(target)}"* ]]; then return 1; fi
-        if [[ "$*" == *personalize-compaction-outbound.test.ts* ]]; then
+        if [[ "$*" == *personalize-compaction-outbound.test.ts* || "$*" == *personalize-call-guard.test.ts* ]]; then
           if [[ "${scenario}" == unselected ]]; then echo ' 0 pass'; else echo ' 2 pass'; fi
         fi
         return 0
