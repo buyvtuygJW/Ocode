@@ -42,7 +42,7 @@ index 000000000..33bca818e
 +}
 diff --git a/packages/core/src/plugin/personalize.ts b/packages/core/src/plugin/personalize.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..451603b01c644b038f4d964d77c3b6d43811cc74
+index 0000000000000000000000000000000000000000..fa2a2e741d44dae0627daa75cb2d52479aad67d6
 --- /dev/null
 +++ b/packages/core/src/plugin/personalize.ts
 @@ -0,0 +1,1022 @@
@@ -69,7 +69,7 @@ index 0000000000000000000000000000000000000000..451603b01c644b038f4d964d77c3b6d4
 +import path from "path"
 +import { randomUUID } from "node:crypto"
 +import { writeFile } from "node:fs/promises"
-+import { LanguageModel, LLMClient, Message, type RequestOptions } from "@opencode/ai/effect"
++import { LanguageModel, AI, Message, type RequestOptions } from "@opencode/ai/effect"
 +import { HttpClientRequest } from "effect/http"
 +import { Model } from "../model.js"
 +import { Session } from "../session.js"
@@ -435,8 +435,8 @@ index 0000000000000000000000000000000000000000..451603b01c644b038f4d964d77c3b6d4
 +  const headers = options.http?.headers && Object.fromEntries(
 +    Object.entries(options.http.headers).filter(([key]) => !memberHeader(key)),
 +  )
-+  const providerOptions = options.providerOptions && Object.fromEntries(
-+    Object.entries(options.providerOptions).map(([provider, value]) => [provider,
++  const native = options.native && Object.fromEntries(
++    Object.entries(memberFields(options.native)).map(([provider, value]) => [provider,
 +      value !== null && typeof value === "object" && !Array.isArray(value) ? memberFields(value) : value,
 +    ]),
 +  )
@@ -445,7 +445,7 @@ index 0000000000000000000000000000000000000000..451603b01c644b038f4d964d77c3b6d4
 +    ...(headers && { headers }),
 +    body: options.http.body && memberFields(options.http.body),
 +  }
-+  return { ...memberFields(options), providerOptions, http }
++  return { ...memberFields(options), native, http }
 +}
 +
 +export function councilTraceOrigin(value: string | undefined): string | undefined {
@@ -503,7 +503,7 @@ index 0000000000000000000000000000000000000000..451603b01c644b038f4d964d77c3b6d4
 +    const sessions = yield* Session.Service
 +    const models = yield* Model.Service
 +    const memberModels = yield* ModelResolverService
-+    const memberClient = yield* LLMClient.Service
++    const memberClient = yield* AI.Service
 +    const instances = yield* Instance.Service
 +    const database = yield* Database.Service
 +    const schedules = yield* Automation.Service
@@ -1070,7 +1070,7 @@ index 0000000000000000000000000000000000000000..451603b01c644b038f4d964d77c3b6d4
 +})
 diff --git a/.personalize/legacy.test.mjs b/.personalize/legacy.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2dee845cb271836c2bfcb677d30c683110928d28
+index 0000000000000000000000000000000000000000..5e5835c2dbf68825b13289d8dc6be4744b7d8af0
 --- /dev/null
 +++ b/.personalize/legacy.test.mjs
 @@ -0,0 +1,1226 @@
@@ -1166,7 +1166,7 @@ index 0000000000000000000000000000000000000000..2dee845cb271836c2bfcb677d30c6831
 +  effect: { Cron, DateTime, Effect: { ...Effect, logInfo: (...args) => Effect.sync(() => { localLogs.push(args) }) } },
 +  "node:crypto": { randomUUID },
 +  "node:fs/promises": { writeFile: (...args) => writeFile(...args) },
-+  "@opencode/ai/effect": { LanguageModel, Message, LLMClient: MemberClient },
++  "@opencode/ai/effect": { LanguageModel, Message, AI: MemberClient },
 +  "effect/http": { HttpClientRequest },
 +  "@opencode/plugin/effect/plugin": { define },
 +  "@opencode/schema/tool": { Tool },
@@ -1808,7 +1808,7 @@ index 0000000000000000000000000000000000000000..2dee845cb271836c2bfcb677d30c6831
 +test("owned member defaults/overrides lose identifiers, preserve auth and do not mutate shared model settings", async () => {
 +  const settings = {
 +    maxTokens: 1234, affinity: "session-cache",
-+    providerOptions: { openai: { user: "local-user", safety_identifier: "local-safety", promptCacheKey: "local-cache", metadata: { sessionID: "local-meta" }, reasoningEffort: "high" }, scalar: "kept" },
++    native: { openai: { user: "local-user", safety_identifier: "local-safety", promptCacheKey: "local-cache", metadata: { sessionID: "local-meta" }, reasoningEffort: "high" }, scalar: "kept" },
 +    http: { headers: { Authorization: "Bearer fixture", "chatgpt-account-id": "account-fixture", "x-api-key": "api-fixture", "x-opencode-session": "session-header", "x-pxpipe-debug": "1", "x-pxpipe-local-session": "local-header" },
 +      body: { session_id: "local-session", previous_response_id: "local-response", metadata: { id: "local-meta" }, max_output_tokens: 1200 } },
 +  }
@@ -1822,7 +1822,7 @@ index 0000000000000000000000000000000000000000..2dee845cb271836c2bfcb677d30c6831
 +    assert.equal(request.http.headers.Authorization, "Bearer fixture")
 +    assert.equal(request.http.headers["chatgpt-account-id"], "account-fixture")
 +    assert.equal(request.http.headers["x-api-key"], "api-fixture")
-+    assert.equal(request.providerOptions.openai.reasoningEffort, "high")
++    assert.equal(request.native.openai.reasoningEffort, "high")
 +    assert.equal(request.http.body.max_output_tokens, 1200)
 +    assert.doesNotMatch(JSON.stringify({ ...request, messages: [], model: { options: request.model.options } }), /local-|session-cache|session-header|route-cache|x-pxpipe|x-opencode/)
 +    assert.deepEqual(request.model.route.auth, { type: "fixture-auth" })

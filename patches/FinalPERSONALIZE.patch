@@ -529,10 +529,10 @@ index 0000000000000000000000000000000000000000..3d6c103a8695421451d4ae88547c38a2
 +})
 diff --git a/.personalize/lifetime-effect.test.mjs b/.personalize/lifetime-effect.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..aec7e36a285235dc822333c72dab1445bae623e0
+index 0000000000000000000000000000000000000000..3265097721a6e29a1c57729c853d3fd6e65e245f
 --- /dev/null
 +++ b/.personalize/lifetime-effect.test.mjs
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,386 @@
 +import assert from "node:assert/strict"
 +import fs from "node:fs"
 +import path from "node:path"
@@ -600,6 +600,7 @@ index 0000000000000000000000000000000000000000..aec7e36a285235dc822333c72dab1445
 +    "./job/list.js": { JobList: { read: () => Effect.succeed([]) } },
 +    "./job/recovery.js": { RecoverySchema: Schema.Unknown },
 +    "./job/sql.js": { JobTable: {} },
++    "./session/sql.js": { SessionInboxTable: {}, SessionTable: {} },
 +    "./session/message.js": { SessionMessage: { ID: Schema.String } },
 +    "./session/schema.js": { SessionSchema: { ID: Schema.String } },
 +  }, ["make"])
@@ -1102,7 +1103,7 @@ index 0000000000000000000000000000000000000000..d3da95e10bd09fbd15b8986406a03e20
 +})
 diff --git a/.personalize/manifest.json b/.personalize/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..5f7355459f3691401136cb084c64111c386fd8da
+index 0000000000000000000000000000000000000000..c3295afeee79c628e4a9b376094e88ea55c6ad4f
 --- /dev/null
 +++ b/.personalize/manifest.json
 @@ -0,0 +1,29 @@
@@ -1119,11 +1120,11 @@ index 0000000000000000000000000000000000000000..5f7355459f3691401136cb084c64111c
 +    { "target": "packages/core/src/model-resolver.ts", "factory": "packages/core/src/personalize/model-resolver.ts", "exports": ["node"] },
 +    { "target": "packages/core/src/repository-cache.ts", "factory": "packages/core/src/personalize/repository-cache.ts", "exports": ["node"] },
 +    { "target": "packages/core/src/session.ts", "factory": "packages/core/src/personalize/session-create.ts", "exports": ["node"] },
-+    { "target": "packages/core/src/session/model-request.ts", "factory": "packages/core/src/personalize/model-request.ts", "exports": ["baseTranscript", "unsupportedParts", "boundImages", "node"] },
++    { "target": "packages/core/src/session/model-request.ts", "factory": "packages/core/src/personalize/model-request.ts", "exports": ["baseTranscript", "unsupportedParts", "node"] },
 +    { "target": "packages/core/src/session/runner/step.ts", "factory": "packages/core/src/personalize/step.ts", "exports": ["make"] },
 +    { "target": "packages/core/src/session/message-updater.ts", "factory": "packages/core/src/personalize/message-updater.ts", "exports": ["update"] },
 +    { "target": "packages/core/src/session/runner/to-llm-message.ts", "factory": "packages/core/src/personalize/to-llm-message.ts", "exports": ["toLLMMessages"] },
-+    { "target": "packages/core/src/session/runner/publish-llm-event.ts", "factory": "packages/core/src/personalize/publish-llm-event.ts", "exports": ["createLLMEventPublisher"] },
++    { "target": "packages/core/src/session/runner/publish-stream-event.ts", "factory": "packages/core/src/personalize/publish-llm-event.ts", "exports": ["createStreamEventPublisher"] },
 +    { "target": "packages/server/src/service-status.ts", "factory": "packages/server/src/personalize/service-status.ts", "exports": ["make"] },
 +    { "target": "packages/server/src/process.ts", "factory": "packages/server/src/personalize/process.ts", "exports": ["start"] },
 +    { "target": "packages/server/src/routes.ts", "factory": "packages/server/src/personalize/routes.ts", "exports": ["createRoutes"] },
@@ -1137,10 +1138,10 @@ index 0000000000000000000000000000000000000000..5f7355459f3691401136cb084c64111c
 +}
 diff --git a/.personalize/output.test.mjs b/.personalize/output.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e6a68c6805e409913d18b5a60c38f66d548f980a
+index 0000000000000000000000000000000000000000..556127423c0d5ce23d54d8d5ae4e5d313b45cd2f
 --- /dev/null
 +++ b/.personalize/output.test.mjs
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,193 @@
 +import assert from "node:assert/strict"
 +import { test } from "node:test"
 +import { createRequire } from "node:module"
@@ -1177,12 +1178,12 @@ index 0000000000000000000000000000000000000000..e6a68c6805e409913d18b5a60c38f66d
 +})
 +const requireCore = createRequire(new URL("../packages/core/package.json", import.meta.url))
 +const { Effect, Stream } = await import(pathToFileURL(requireCore.resolve("effect")).href)
-+const { LLMClient, LanguageModel } = await import(pathToFileURL(requireCore.resolve("@opencode/ai/effect")).href)
++const { AI, LanguageModel } = await import(pathToFileURL(requireCore.resolve("@opencode/ai/effect")).href)
 +const { personalizeSystem } = await import("../packages/core/src/personalize/model-request.ts")
 +const { capRequest } = await import("../packages/core/src/personalize/output-request.ts")
 +const { capBody, outputCap, outputEffort, OutputGate } = await import("../packages/core/src/personalize/output-policy.ts")
 +const { decorate } = await import("../packages/core/src/personalize/step.ts")
-+const { fromRequest: chatBody } = await import("../packages/ai/src/protocols/openai-chat.ts")
++const { api: chatApi, fromRequest: chatBody } = await import("../packages/ai/src/protocols/openai-chat.ts")
 +const { lowerGeneration: responseBody } = await import("../packages/ai/src/protocols/open-responses.ts")
 +hooks?.deregister()
 +
@@ -1200,9 +1201,7 @@ index 0000000000000000000000000000000000000000..e6a68c6805e409913d18b5a60c38f66d
 +  assert.equal(first.text, "Keep this rule.")
 +})
 +function request(effort = "xhigh", patch = {}) {
-+  const model = LanguageModel.make({ id: "gpt-test", provider: "openai", route: {
-+    id: "test", endpoint: { baseURL: "https://api.openai.com/v1" },
-+  }, options: { providerOptions: { reasoningEffort: effort } } })
++  const model = LanguageModel.make({ id: "gpt-test", provider: "openai", api: chatApi.with({ baseURL: "https://api.openai.com/v1" }), options: { native: { reasoningEffort: effort } } })
 +  return { model, system: [], messages: [], tools: [], maxTokens: 128000, ...patch }
 +}
 +const resolved = { ref: {}, limit: { context: 262144, output: 128000 } }
@@ -1300,7 +1299,7 @@ index 0000000000000000000000000000000000000000..e6a68c6805e409913d18b5a60c38f66d
 +  const executed = [], timeline = []
 +  let attempts = 0
 +  const stock = { make: Effect.gen(function* () {
-+    const client = yield* LLMClient.Service
++    const client = yield* AI.Service
 +    return { attempt: () => Effect.gen(function* () {
 +      attempts++
 +      yield* client.stream(request()).pipe(Stream.runForEach((event) => Effect.sync(() => {
@@ -1311,7 +1310,7 @@ index 0000000000000000000000000000000000000000..e6a68c6805e409913d18b5a60c38f66d
 +    }) }
 +  }) }
 +  const program = decorate(stock).make.pipe(Effect.flatMap((service) => service.attempt({})),
-+    Effect.provideService(LLMClient.Service, { stream: () => Stream.fromArray(events) }))
++    Effect.provideService(AI.Service, { stream: () => Stream.fromArray(events) }))
 +  const exit = await Effect.runPromise(Effect.exit(program))
 +  return { exit, executed, attempts, timeline }
 +}
@@ -1369,7 +1368,7 @@ index 0000000000000000000000000000000000000000..6f8ea9cabe7e8a84a65d99b310c24cab
 +  }
 +}
 diff --git a/packages/cli/script/build.ts b/packages/cli/script/build.ts
-index d9f1df9caea6e82a400b891f3d66ec590fb152cd..0b48988ffa9767cdd4377c3937e6175ff4997d1b 100755
+index 6e5b6391a75b7e260e131c261674a0d4caf72eed..b544f1d4b7f28382049bdfb9c1d56cdcbaf44735 100755
 --- a/packages/cli/script/build.ts
 +++ b/packages/cli/script/build.ts
 @@ -1,4 +1,5 @@
@@ -1378,7 +1377,7 @@ index d9f1df9caea6e82a400b891f3d66ec590fb152cd..0b48988ffa9767cdd4377c3937e6175f
  
  import { $ } from "bun"
  import { createHash } from "node:crypto"
-@@ -107,7 +108,12 @@ const pluginRuntimePlugin: BunPlugin = {
+@@ -110,7 +111,12 @@ const pluginRuntimePlugin: BunPlugin = {
        contents: pluginRuntimeModulesSource,
        loader: "ts",
      }))
@@ -1392,7 +1391,7 @@ index d9f1df9caea6e82a400b891f3d66ec590fb152cd..0b48988ffa9767cdd4377c3937e6175f
        contents:
          'export const css = ""; export const javascript = \'document.body.textContent = "Scalar/Swagger UI assets are not bundled in OpenCode"\'',
        loader: "js",
-@@ -184,7 +190,7 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
+@@ -200,7 +206,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
    const name = target.replace(binary, "cli")
    const executablePath = await compileExecutable(item)
    console.log(`building ${name}`)
@@ -1701,23 +1700,38 @@ index 0000000000000000000000000000000000000000..1a2df6d26176e114612993bcf26851f4
 +}
 diff --git a/packages/core/src/personalize/hooks.ts b/packages/core/src/personalize/hooks.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..018659d5db7c96f1826dca6e4ab9a46b4e380ced
+index 0000000000000000000000000000000000000000..2c9e4c87d7e75c4b6cc25c79487cdb8c50142034
 --- /dev/null
 +++ b/packages/core/src/personalize/hooks.ts
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,45 @@
 +export * as PersonalizeHooks from "./hooks"
 +
 +import { Context, Effect, Layer } from "effect"
 +import { canonicalMessages, copyWith } from "./content"
 +import { personalizeSystem } from "./model-request"
 +
++const guardsMessages = (domain: PropertyKey, name: PropertyKey) =>
++  domain === "session" && (name === "context" || name === "compaction" || name === "generate")
++
 +export function decorate(stock: typeof import("../plugin/hooks")) {
 +  return { node: stock.node.mapLayer((layer) => Layer.effectContext(Effect.map(Layer.build(layer), (context) => {
 +    const original = Context.get(context, stock.Service)
++    const register: typeof original.register = (domain, name, callback, options) => {
++      if (!guardsMessages(domain, name)) return original.register(domain, name, callback, options)
++      return original.register(domain, name, (event) => Effect.suspend(() => {
++        const value = event as { messages?: unknown }
++        const before = canonicalMessages(value.messages)
++        // Stock converts message metadata between callbacks. Repair a malformed
++        // plugin result before that conversion, not just after the whole dispatch.
++        return callback(event).pipe(Effect.tap(() => Effect.sync(() => {
++          value.messages = Array.isArray(value.messages) ? canonicalMessages(value.messages) : before
++        })))
++      }), options)
++    }
 +    const trigger: typeof original.trigger = (domain, name, event) => Effect.suspend(() => {
 +      // This must run after dispatch, including hooks registered after activation.
 +      // An ordinary last-registered plugin callback cannot guarantee that boundary.
-+      if (domain !== "session" || !["context", "compaction", "generate"].includes(String(name))) {
++      if (!guardsMessages(domain, name)) {
 +        return original.trigger(domain, name, event)
 +      }
 +      const before = event as unknown as { system?: unknown; messages?: unknown }
@@ -1732,7 +1746,7 @@ index 0000000000000000000000000000000000000000..018659d5db7c96f1826dca6e4ab9a46b
 +        return shaped as typeof result
 +      }))
 +    })
-+    return Context.add(context, stock.Service, { ...original, trigger })
++    return Context.add(context, stock.Service, { ...original, register, trigger })
 +  }))) }
 +}
 diff --git a/packages/core/src/personalize/markdown.ts b/packages/core/src/personalize/markdown.ts
@@ -1861,10 +1875,10 @@ index 0000000000000000000000000000000000000000..8fef3b9bf6f2c99e332d08b4d7f84867
 +}
 diff --git a/packages/core/src/personalize/model-request.ts b/packages/core/src/personalize/model-request.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ded0959799c1be8d3d4572dd688a20b9bdb14064
+index 0000000000000000000000000000000000000000..9556169a409b486c6b1bd40a09dbaea17a617ef9
 --- /dev/null
 +++ b/packages/core/src/personalize/model-request.ts
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,55 @@
 +import { canonicalMessages, copyWith } from "./content"
 +import { personaLead, stripStockIdentity } from "./persona"
 +import { Context, Effect, Layer } from "effect"
@@ -1883,8 +1897,9 @@ index 0000000000000000000000000000000000000000..ded0959799c1be8d3d4572dd688a20b9
 +    const result = withDecayPolicy(args[0].model, () => stock.baseTranscript(...args))
 +    return { ...result, system: personalizeSystem(result.system) }
 +  }
++  // Compaction passes this result directly to stock's media limiter. Normalize
++  // once here; the limiter keeps its own image/audio/video budgets and identity.
 +  const unsupportedParts: typeof stock.unsupportedParts = (messages, ...rest) => stock.unsupportedParts(canonicalMessages(messages), ...rest)
-+  const boundImages: typeof stock.boundImages = (messages, ...rest) => stock.boundImages(canonicalMessages(messages), ...rest)
 +
 +  // Call-echo guard REMOVED (2026-11-02), two reasons, both proven live:
 +  // 1. It signed calls via `input.call.arguments`, but the ToolCall event
@@ -1917,15 +1932,15 @@ index 0000000000000000000000000000000000000000..ded0959799c1be8d3d4572dd688a20b9
 +    return Layer.succeed(stock.Service, { ...service, primary, compaction, generate, title })
 +  })))
 +
-+  return { baseTranscript, unsupportedParts, boundImages, node }
++  return { baseTranscript, unsupportedParts, node }
 +}
 diff --git a/packages/core/src/personalize/output-policy.ts b/packages/core/src/personalize/output-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7cab006464b7ab98698d731d679006955b827e6f
+index 0000000000000000000000000000000000000000..6f438c5122954a6ec36cddfbb4e03c077772a254
 --- /dev/null
 +++ b/packages/core/src/personalize/output-policy.ts
 @@ -0,0 +1,73 @@
-+import type { LLMEvent } from "@opencode/ai/effect"
++import type { StreamEvent } from "@opencode/ai/effect"
 +
 +export const outputCaps = { default: 16_000, high: 32_000, xhigh: 50_000, max: 100_000 } as const
 +
@@ -1967,12 +1982,12 @@ index 0000000000000000000000000000000000000000..7cab006464b7ab98698d731d67900695
 +// Only local tool calls are held. Text/reasoning remain live, and provider-run
 +// tools are outside this process's execution control. Never repair partial JSON.
 +export class OutputGate {
-+  private calls: LLMEvent[] = []
-+  private terminal: LLMEvent[] = []
++  private calls: StreamEvent[] = []
++  private terminal: StreamEvent[] = []
 +  private finished = false
 +  rejected: "length" | "invalid" | "incomplete" | undefined
 +
-+  push(event: LLMEvent): LLMEvent[] {
++  push(event: StreamEvent): StreamEvent[] {
 +    // Retain the defensive provider-error guard for older or external producers.
 +    const kind: string = event.type
 +    if (kind === "tool-input-error" || kind === "provider-error") this.rejected ??= "invalid"
@@ -1990,7 +2005,7 @@ index 0000000000000000000000000000000000000000..7cab006464b7ab98698d731d67900695
 +    return [event]
 +  }
 +
-+  end(): LLMEvent[] {
++  end(): StreamEvent[] {
 +    if (!this.finished) this.rejected ??= "incomplete"
 +    const events = this.rejected ? this.terminal : [...this.calls, ...this.terminal]
 +    this.calls = []
@@ -2000,7 +2015,7 @@ index 0000000000000000000000000000000000000000..7cab006464b7ab98698d731d67900695
 +}
 diff --git a/packages/core/src/personalize/output-request.ts b/packages/core/src/personalize/output-request.ts
 new file mode 100644
-index 000000000..2e3a9d7f5
+index 0000000000000000000000000000000000000000..8fa26d11dfe2a59c3984b81b63bcba6dc9552b55
 --- /dev/null
 +++ b/packages/core/src/personalize/output-request.ts
 @@ -0,0 +1,40 @@
@@ -2030,9 +2045,9 @@ index 000000000..2e3a9d7f5
 +// compaction. This sets the request's maxTokens, not only catalog metadata.
 +export function capRequest(request: LLMRequest, model: Resolved, inputTokens?: number): LLMRequest {
 +  const options = request.model.options
-+  const providerOptions = merge(options?.providerOptions, request.providerOptions)
++  const native = merge(options?.native, request.native)
 +  const body = merge(options?.http?.body, request.http?.body)
-+  const effort = outputEffort(body, outputEffort(providerOptions, model.ref.variant))
++  const effort = outputEffort(body, outputEffort(native, model.ref.variant))
 +  const context = model.limit.context
 +  const room = context > 0 ? Math.max(1, context - (inputTokens ?? 0) - 1024) : undefined
 +  const requested = request.maxTokens ?? options?.maxTokens
@@ -2073,7 +2088,7 @@ index 0000000000000000000000000000000000000000..6d0f3669589b67f28f3d9f2d07fa594c
 +}
 diff --git a/packages/core/src/personalize/publish-llm-event.ts b/packages/core/src/personalize/publish-llm-event.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..a4a09d7022d5486927398f5901880321d24cbb0c
+index 0000000000000000000000000000000000000000..a39da65dc9b31c3b1caa08601a6fd5560b357a29
 --- /dev/null
 +++ b/packages/core/src/personalize/publish-llm-event.ts
 @@ -0,0 +1,36 @@
@@ -2087,9 +2102,9 @@ index 0000000000000000000000000000000000000000..a4a09d7022d5486927398f5901880321
 +
 +const lastStepFinish = new Map<string, number>()
 +
-+export function decorate(stock: typeof import("../session/runner/publish-llm-event")) {
-+  const createLLMEventPublisher: typeof stock.createLLMEventPublisher = (bus, input) => {
-+    const publisher = stock.createLLMEventPublisher(bus, input)
++export function decorate(stock: typeof import("../session/runner/publish-stream-event")) {
++  const createStreamEventPublisher: typeof stock.createStreamEventPublisher = (bus, input) => {
++    const publisher = stock.createStreamEventPublisher(bus, input)
 +    const trace = (usage: Parameters<typeof SessionUsage.tokens>[0]) =>
 +      Effect.suspend(() => {
 +        const gap = input.started - (lastStepFinish.get(input.sessionID) ?? Infinity)
@@ -2111,7 +2126,7 @@ index 0000000000000000000000000000000000000000..a4a09d7022d5486927398f5901880321
 +          : publisher.publish(event),
 +    }
 +  }
-+  return { createLLMEventPublisher }
++  return { createStreamEventPublisher }
 +}
 diff --git a/packages/core/src/personalize/schema-guard.ts b/packages/core/src/personalize/schema-guard.ts
 new file mode 100644
@@ -2208,11 +2223,11 @@ index 0000000000000000000000000000000000000000..415cca36665e9be09071371b56031c24
 +}
 diff --git a/packages/core/src/personalize/step.ts b/packages/core/src/personalize/step.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..260f77f95bb70f47eec11941c72708dbb09bba89
+index 0000000000000000000000000000000000000000..207e6a5c7d3a1d67fa916eeb071b4293c922cda2
 --- /dev/null
 +++ b/packages/core/src/personalize/step.ts
 @@ -0,0 +1,39 @@
-+import { LLMClient } from "@opencode/ai/effect"
++import { AI } from "@opencode/ai/effect"
 +import { Context, Effect, Stream } from "effect"
 +import { StepFailedError } from "../session/error"
 +import { OutputGate } from "./output-policy"
@@ -2220,7 +2235,7 @@ index 0000000000000000000000000000000000000000..260f77f95bb70f47eec11941c72708db
 +export function decorate(stock: typeof import("../session/runner/step")): { make: typeof stock.make } {
 +  const make: typeof stock.make = Effect.gen(function* () {
 +    const context = yield* Effect.context<Effect.Services<typeof stock.make>>()
-+    const client = Context.get(context, LLMClient.Service)
++    const client = Context.get(context, AI.Service)
 +    const attempt: Effect.Success<typeof stock.make>["attempt"] = (input) => Effect.gen(function* () {
 +      // State belongs to this attempt, never to a shared session/global client.
 +      let rejected: OutputGate["rejected"]
@@ -2235,7 +2250,7 @@ index 0000000000000000000000000000000000000000..260f77f95bb70f47eec11941c72708db
 +          })),
 +        )
 +      })
-+      const service = yield* stock.make.pipe(Effect.provide(Context.add(context, LLMClient.Service, { ...client, stream })))
++      const service = yield* stock.make.pipe(Effect.provide(Context.add(context, AI.Service, { ...client, stream })))
 +      const outcome = yield* service.attempt(input)
 +      if (rejected || outcome._tag === "OutputLimit") return yield* new StepFailedError({
 +        error: {
@@ -4099,10 +4114,10 @@ index 0000000000000000000000000000000000000000..e26cd0c37022f75667bd10eabb778380
 +})
 diff --git a/.personalize/session-title.test.mjs b/.personalize/session-title.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f91b5d36f61451c96163e0589d0fae49e6dfa1ae
+index 0000000000000000000000000000000000000000..098ddda8d8fd920b6fab107606ebd3456909b2cb
 --- /dev/null
 +++ b/.personalize/session-title.test.mjs
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,255 @@
 +import assert from "node:assert/strict"
 +import { existsSync, readFileSync } from "node:fs"
 +import { stripTypeScriptTypes } from "node:module"
@@ -4132,22 +4147,24 @@ index 0000000000000000000000000000000000000000..f91b5d36f61451c96163e0589d0fae49
 +const fallback = load(stock("packages/util/src/session-title-fallback.ts"), {}, ["isExactRootFallback", "displayLabel"])
 +const service = (name) => ({ Service: Context.Service()(`title-test/${name}`) })
 +const Bus = service("bus"), Database = service("database"), SessionStore = service("store")
-+const LLMClient = service("llm"), SessionContext = service("context")
++const AI = service("llm"), SessionContext = service("context")
 +const SessionEvent = { Renamed: { type: "renamed" }, UsageRecorded: { type: "usage" } }
 +const base = {
++  "@opencode/ai/internal": { Api: { record: x => x, baseURL: x => x } },
 +  effect: runtime,
 +  "../bus.js": { Bus }, "../database/database.js": { Database },
 +  "../session/event.js": { SessionEvent }, "../session/store.js": { SessionStore },
 +}
 +const naming = load(new URL("packages/core/src/personalize/session-naming.ts", own), base,
-+  ["dateTitle", "createTitleRenamer", "renameIfUnchanged"])
++  ["dateTitle", "createTitleRenamer", "renameIfUnchanged", "watchTitleRename"])
 +const message = (text) => ({ role: "user", content: [{ type: "text", text }] })
 +const first = { text: "Help debug this build" }
-+const model = { ref: { id: "model" }, cost: [], provider: "test", route: { endpoint: {}, providerMetadataKey: "test" } }
++const model = { ref: { id: "model" }, cost: [], provider: "test", api: {metadataKey: "test"} }
 +const selection = { agent: { id: "title" }, selected: model }
 +const text = (value) => Stream.make({ type: "text-delta", id: "title", text: value })
 +const eventTypes = { textStart: "text-start", textDelta: "text-delta", textEnd: "text-end", finish: "finish" }
 +const titleRequest = load(new URL("packages/core/src/personalize/title-request.ts", own), {
++  "@opencode/ai/internal": { Api: { record: x => x, baseURL: x => x } },
 +  effect: runtime,
 +  "@opencode/ai/effect": { Message: { user: message }, SystemPart: { make: (text) => ({ text }) } },
 +  "@opencode/util/text-boundary": { TextBoundary: boundary },
@@ -4161,13 +4178,16 @@ index 0000000000000000000000000000000000000000..f91b5d36f61451c96163e0589d0fae49
 +  let sequence = 0
 +  const requests = [], events = []
 +  const mutate = (title) => { current = { ...current, title }; sequence++ }
++  let project
 +  const bus = {
++    project: (_, fn) => Effect.sync(() => { project = fn; return Effect.sync(() => { project = undefined }) }),
 +    publish: (event, data, opts) => Effect.gen(function* () {
 +      if (event === SessionEvent.Renamed) {
 +        if (options.beforeCommit) { options.beforeCommit(mutate, () => sequence++); options.beforeCommit = undefined }
 +        // Commit validation represents the real Bus transaction's rollback boundary.
 +        if (opts?.commit) yield* opts.commit(sequence + 1)
 +        mutate(data.title)
++        if (project) yield* project({ data })
 +      }
 +      events.push({ event, data })
 +    }),
@@ -4189,14 +4209,15 @@ index 0000000000000000000000000000000000000000..f91b5d36f61451c96163e0589d0fae49
 +    },
 +  }
 +  const dependencies = Layer.mergeAll(
-+    ...[[Bus, bus], [Database, { db: {} }], [SessionStore, store], [SessionContext, context], [LLMClient, llm]]
++    ...[[Bus, bus], [Database, { db: {} }], [SessionStore, store], [SessionContext, context], [AI, llm]]
 +      .map(([key, value]) => Layer.succeed(key.Service, value)),
 +  )
 +  Bus.latestSequence = () => Effect.sync(() => sequence)
 +  const title = load(stock("packages/core/src/session/title.ts"), {
++    "@opencode/ai/internal": { Api: { record: x => x, baseURL: x => x } },
 +    effect: runtime, "node:util": { isDeepStrictEqual },
 +    "@opencode/ai/effect": {
-+      LLMClient, LLMEvent: { is: Object.fromEntries(Object.entries(eventTypes)
++      AI, LLMEvent: { is: Object.fromEntries(Object.entries(eventTypes)
 +        .map(([guard, type]) => [guard, (event) => event.type === type])) },
 +      Message: { user: message }, SystemPart: { make: (text) => ({ text }) },
 +    },
@@ -4204,7 +4225,7 @@ index 0000000000000000000000000000000000000000..f91b5d36f61451c96163e0589d0fae49
 +    "@opencode/util/effect/app-node": { makeLocationNode: (node) => node },
 +    "@opencode/util/session-title-fallback": fallback,
 +    "@opencode/util/text-boundary": { TextBoundary: boundary },
-+    "../effect/app-node-platform.js": { llmClient: {} },
++    "../effect/app-node-platform.js": { aiClient: {} },
 +    "./context.js": { SessionContext }, "./event.js": { SessionEvent },
 +    "./history.js": { SessionHistory: { firstUserMessage: () => Effect.succeed(options.noUser ? undefined : options.first ?? first) } },
 +    "./usage.js": { SessionUsage: options.sessionUsage ?? {} }, "./store.js": { SessionStore }, "./schema.js": {},
@@ -4395,10 +4416,10 @@ index 0000000000000000000000000000000000000000..5d5e3eff45f0b35f528de44f7ce0d734
 +}
 diff --git a/packages/core/src/personalize/session-naming.ts b/packages/core/src/personalize/session-naming.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..d914f0398ed355faf6e382ced6464a5cf9347816
+index 0000000000000000000000000000000000000000..c0f819ad11bb225b11c269bc324b7cdf2e24821b
 --- /dev/null
 +++ b/packages/core/src/personalize/session-naming.ts
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,73 @@
 +import { Data, DateTime, Effect } from "effect"
 +import { Bus } from "../bus.js"
 +import { Database } from "../database/database.js"
@@ -4456,6 +4477,22 @@ index 0000000000000000000000000000000000000000..d914f0398ed355faf6e382ced6464a5c
 +  const { db } = yield* Database.Service
 +  return yield* createTitleRenamer({ bus, store, db })(session, title)
 +})
++
++/** Watch only model work; the initial date publication is our own rename. */
++export const watchTitleRename = (inFlight: Map<SessionSchema.ID, Set<{ renamed: boolean }>>, sessionID: SessionSchema.ID) =>
++  Effect.acquireRelease(
++  Effect.sync(() => {
++    const watch = { renamed: false }
++    inFlight.set(sessionID, (inFlight.get(sessionID) ?? new Set()).add(watch))
++    return watch
++  }),
++  (watch) =>
++    Effect.sync(() => {
++      const watches = inFlight.get(sessionID)
++      watches?.delete(watch)
++      if (watches?.size === 0) inFlight.delete(sessionID)
++    }),
++)
 diff --git a/.personalize/bootstrap.test.mjs b/.personalize/bootstrap.test.mjs
 new file mode 100644
 index 0000000000000000000000000000000000000000..337bdb3b47b5bb1c8ac349b557951538aadc33d2
@@ -6056,7 +6093,7 @@ index 0000000000000000000000000000000000000000..5a9f1b2dd3f7cc865fb931bc1f282416
 +})
 diff --git a/packages/core/src/personalize/filesystem-permission.ts b/packages/core/src/personalize/filesystem-permission.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ef90052cf69a02d149987d3459cc1269d95b288b
+index 0000000000000000000000000000000000000000..7fe8fab4f2fd4758fa7e1948f37ac9a1b4cfc651
 --- /dev/null
 +++ b/packages/core/src/personalize/filesystem-permission.ts
 @@ -0,0 +1,100 @@
@@ -6065,7 +6102,7 @@ index 0000000000000000000000000000000000000000..ef90052cf69a02d149987d3459cc1269
 +import type { FileDiff } from "@opencode/schema/file-diff"
 +import { metadataKey, readFacts, withFacts, type Facts, type Operation } from "@opencode/schema/personalize/permission-policy"
 +import { Environment } from "../environment/index.js"
-+import type { Environments } from "../environment/environments.js"
++import type { Environments } from "../environments.js"
 +import { FileAccess } from "../file-access.js"
 +import { Permission } from "../permission.js"
 +
@@ -6267,10 +6304,13 @@ index 0000000000000000000000000000000000000000..907541d2ce294457335e623800864c1b
 +)
 diff --git a/packages/core/src/personalize/permission-node.ts b/packages/core/src/personalize/permission-node.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..6359a96a04f601d590d4cc08e31e5d6b7cc9502b
+index 0000000000000000000000000000000000000000..e0385d8627c2ea0afe60f78f865be2e11a1eec1f
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-node.ts
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,59 @@
++import type { Config } from "../config.js"
++import type { Environment } from "../environment/index.js"
++import type { Machines } from "../machine/machines.js"
 +import { Context, Effect, Layer } from "effect"
 +import type { makeLocationNode } from "@opencode/util/effect/app-node"
 +import type { Permission } from "../permission.js"
@@ -6283,7 +6323,7 @@ index 0000000000000000000000000000000000000000..6359a96a04f601d590d4cc08e31e5d6b
 +import type { PluginHooks } from "../plugin/hooks.js"
 +import { Database } from "../database/database.js"
 +
-+type Services = Bus.Service | Location.Service | Agent.Service | SessionStore.Service |
++type Services = Config.Service | Environment.Service | Machines.Service | Bus.Service | Location.Service | Agent.Service | SessionStore.Service |
 +  PermissionSaved.Service | PluginHooks.Service
 +type Binding = {
 +  db: Database.Interface["db"]
@@ -6301,7 +6341,7 @@ index 0000000000000000000000000000000000000000..6359a96a04f601d590d4cc08e31e5d6b
 +  service: typeof Permission.Service
 +  layer: Layer.Layer<Permission.Service, never, Services>
 +  deps: readonly [
-+    typeof Bus.node, typeof Location.node, typeof Agent.node,
++    typeof Bus.node, typeof Config.node, typeof Environment.node, typeof Location.node, typeof Machines.node, typeof Agent.node,
 +    typeof SessionStore.node, typeof PermissionSaved.node, typeof PluginHooks.node,
 +  ]
 +}) {
@@ -6329,10 +6369,10 @@ index 0000000000000000000000000000000000000000..6359a96a04f601d590d4cc08e31e5d6b
 +}
 diff --git a/packages/core/src/personalize/permission-policy.ts b/packages/core/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b255073d956
+index 0000000000000000000000000000000000000000..2ef858a9cfd618f5785f57ada9acb9ad18a9445a
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-policy.ts
-@@ -0,0 +1,531 @@
+@@ -0,0 +1,552 @@
 +import { createHash } from "node:crypto"
 +import path from "node:path"
 +import { eq } from "drizzle-orm"
@@ -6394,6 +6434,8 @@ index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b25
 +}
 +
 +export interface Dependencies {
++  readonly options?: PermissionPolicy.EvaluateOptions
++  readonly managed: (input: Input) => Effect.Effect<{ readonly tool?: { readonly effect: string; readonly message?: string }; readonly saveDenied: boolean }>
 +  readonly bus: Pick<Bus.Interface, "publishChecked">
 +  readonly sessions: Pick<SessionStore.Interface, "get">
 +  readonly db: Database.Interface["db"]
@@ -6509,10 +6551,10 @@ index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b25
 +  return [...previous, { action: UNKNOWN_ACTION, resource: key, effect: "allow" }]
 +}
 +
-+function projectApproved(saved: PermissionPolicy.Policy, input: Input) {
++function projectApproved(saved: PermissionPolicy.Policy, input: Input, options?: PermissionPolicy.EvaluateOptions) {
 +  const action = SessionGrant.projectAction(input)
 +  return action !== undefined && input.resources.length > 0 && input.resources.every((resource) => {
-+    const rule = PermissionPolicy.evaluate(saved, action, resource)
++    const rule = PermissionPolicy.evaluate(saved, action, resource, options)
 +    return rule.action === action && rule.effect === "allow"
 +  })
 +}
@@ -6593,13 +6635,13 @@ index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b25
 +    }
 +  })
 +
-+  const evaluate = Effect.fnUntraced(function* (
-+    input: Input, consume = false, sourceIsRow = false, selected: readonly SessionGrant.Grant[] = [],
++  const evaluateOwned = Effect.fnUntraced(function* (
++    blockSave: boolean, input: Input, consume = false, sourceIsRow = false, selected: readonly SessionGrant.Grant[] = [],
 +    prospective?: readonly SessionGrant.Grant[],
 +    entitlements: typeof onceListings = onceListings,
 +  ) {
 +    const base = yield* deps.configured(input)
-+    if (PermissionPolicy.evaluateAll(base, input.action, input.resources) === "deny")
++    if (PermissionPolicy.evaluateAll(base, input.action, input.resources, deps.options) === "deny")
 +      return { effect: "deny", policy: base } satisfies Decision
 +    const stored = yield* sessionGrants(input.sessionID)
 +    const grants = stored && (prospective ?? stored)
@@ -6627,7 +6669,7 @@ index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b25
 +      if (checkCommands && !commands.length)
 +        for (const invocation of unknownInvocations(input) ?? []) commands.push(invocation.command)
 +      if (commands.length) {
-+        if (PermissionPolicy.evaluateAll(base, "shell", commands) === "deny")
++        if (PermissionPolicy.evaluateAll(base, "shell", commands, deps.options) === "deny")
 +          return { effect: "deny", policy: base } satisfies Decision
 +        // Matching a segment can restrict a chain; a single segment's exact/SE
 +        // approval must never authorize the other commands in the chain.
@@ -6668,11 +6710,11 @@ index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b25
 +    } satisfies Decision
 +    const entitlement = decision === "uncovered" && entitlements.find((item) => item.sessionID === input.sessionID &&
 +      SessionGrant.decision([item.grant], input) === "allow")
-+    const saved = decision === undefined || (decision === "uncovered" && !entitlement)
++    const saved = !blockSave && (decision === undefined || (decision === "uncovered" && !entitlement))
 +      ? yield* deps.savedPolicy() : PermissionPolicy.empty
 +    const effective = decision === undefined ? PermissionPolicy.fallback(base, saved) : base
-+    const effect: EffectValue = decision === "uncovered" ? (entitlement || projectApproved(saved, input) ? "allow" : "ask")
-+      : decision ?? PermissionPolicy.evaluateAll(effective, input.action, input.resources)
++    const effect: EffectValue = decision === "uncovered" ? (entitlement || projectApproved(saved, input, deps.options) ? "allow" : "ask")
++      : decision ?? PermissionPolicy.evaluateAll(effective, input.action, input.resources, deps.options)
 +    const event = yield* deps.evaluateEvent(input, effect, sourceIsRow)
 +    const unattended = yield* deps.unattended()
 +    if (decision !== undefined && effect === "ask") {
@@ -6692,17 +6734,36 @@ index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b25
 +    const settled = effect === "ask"
 +      ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
 +    if ((effect === "ask" || input.resources.length > 0) &&
-+      PermissionPolicy.evaluateAll(settled, input.action, input.resources) === "allow")
++      PermissionPolicy.evaluateAll(settled, input.action, input.resources, deps.options) === "allow")
 +      return { effect: "allow", policy: effective } satisfies Decision
 +    return {
 +      effect: "deny", policy: effective, message: `Permission ${input.action} needs approval, and nobody is present to give it`,
 +    } satisfies Decision
 +  })
 +
++  const evaluate = Effect.fnUntraced(function* (input: Input, consume = false, sourceIsRow = false,
++    selected: readonly SessionGrant.Grant[] = [], prospective?: readonly SessionGrant.Grant[], entitlements = onceListings) {
++    const managed = yield* deps.managed(input)
++    if (managed.tool?.effect === "deny") return { effect: "deny" as const, policy: yield* deps.configured(input), message: managed.tool.message }
++    const required = managed.tool?.effect === "ask" || input.metadata?.required === true
++    const result = yield* evaluateOwned(managed.saveDenied, input, consume && !required, sourceIsRow, selected, prospective, entitlements)
++    if (result.effect === "deny") return result
++    // A managed no-save rule suppresses replay of owned grants, too. Ordinary
++    // configured allows remain usable; a protected grant needs a fresh reply.
++    if (required || (managed.saveDenied && (readFacts(input) || unknownShell(input)))) {
++      if ((yield* deps.unattended()) !== undefined) return { ...result, effect: "deny" as const, message: `Permission ${input.action} needs approval, and nobody is present to give it` }
++      return { ...result, effect: "ask" as const, required: true, save: undefined }
++    }
++    return { ...result, save: managed.saveDenied ? undefined : input.save }
++  })
++
 +  const planReply = Effect.fnUntraced(function* (request: Request, reply: Reply) {
 +    // Denial must still work if the session or its policy disappeared while
 +    // the prompt was open; stock owns ordinary message-batch rejection.
 +    if (reply === "reject") return { type: "delegate" } satisfies ReplyPlan
++    const managed = yield* deps.managed(request)
++    if ((request.metadata?.required || managed.tool?.effect === "ask" || managed.saveDenied) && reply !== "once" && reply !== "always")
++      return yield* deps.invalidPolicy("Managed permission policy requires a one-time decision.")
 +    const grants = yield* sessionGrants(request.sessionID)
 +    // Match the existing reply path: malformed stored policy cannot grant a
 +    // filesystem selection; unknown replies still require explicit validation.
@@ -6866,10 +6927,10 @@ index 0000000000000000000000000000000000000000..e5e6c3586d061496decea94de6811b25
 +}
 diff --git a/packages/core/src/personalize/permission-runtime.ts b/packages/core/src/personalize/permission-runtime.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006fc260d5ae
+index 0000000000000000000000000000000000000000..596e2bb2679a354c0904d12492d6609f0b0bb3f4
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-runtime.ts
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,444 @@
 +import { Deferred, Effect, Semaphore } from "effect"
 +import { readFacts, withFacts, type Facts } from "@opencode/schema/personalize/permission-policy"
 +import type { Reply as PolicyReply, InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
@@ -6881,7 +6942,7 @@ index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006f
 +import type { PluginHooks } from "../plugin/hooks.js"
 +import { PermissionPolicy } from "../permission/policy.js"
 +import { SessionGrant } from "../permission/session-grant.js"
-+import { makePermissionPolicy, type Pending } from "./permission-policy"
++import { makePermissionPolicy, type Dependencies, type Pending } from "./permission-policy"
 +import { CurrentPermission, PatchApproval, ProjectApprovalAction } from "./permission-hook"
 +import { PermissionBinding } from "./permission-node.js"
 +export { permissionNode } from "./permission-node.js"
@@ -6911,7 +6972,10 @@ index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006f
 +    Effect.Effect<PermissionPolicy.Policy, SessionErrors.NotFoundError>
 +  readonly savedPolicy: () => Effect.Effect<PermissionPolicy.Policy>
 +  readonly row: (source: Input["source"]) => Input["source"]
-+  readonly cleanMetadata: (metadata: NonNullable<Input["metadata"]>) => NonNullable<Input["metadata"]>
++  readonly cleanMetadata: (record: Record<string, unknown>) => Record<string, unknown>
++  readonly managed: Dependencies["managed"]
++  readonly options: Dependencies["options"]
++  readonly duplicate: (id: Request["id"]) => CorePermission.AlreadyExistsError
 +  readonly bus: Bus.Interface
 +  readonly sessions: SessionStore.Interface
 +  readonly hooks: PluginHooks.Interface
@@ -6963,6 +7027,7 @@ index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006f
 +  const cancelled = new Set<Request["id"]>()
 +
 +  const policy = makePermissionPolicy({
++    options: options.options, managed: options.managed,
 +    bus: options.bus,
 +    sessions: options.sessions,
 +    db,
@@ -7151,16 +7216,24 @@ index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006f
 +
 +  // Registration and its post-publication race check form one lifecycle.
 +  // Preserve stock metadata filtering, deferred ownership and duplicate checks.
-+  const request = (input: Input, message?: string): Request => ({
-+    id: input.id ?? options.makeID(),
-+    sessionID: input.sessionID,
-+    action: input.action,
-+    resources: input.resources,
-+    save: input.save,
-+    metadata: input.metadata && options.cleanMetadata(input.metadata),
-+    source: options.row(input.source),
-+    message,
-+  })
++  function request(
++    input: Input,
++    result: { readonly message?: string; readonly required?: boolean; readonly save?: readonly string[] },
++  ): Request {
++    const base = input.metadata && options.cleanMetadata(input.metadata)
++    const metadata = result.required ? { ...base, required: true } : base
++    return {
++      id: input.id ?? options.makeID(),
++      sessionID: input.sessionID,
++      action: input.action,
++      resources: input.resources,
++      save: result.save,
++      metadata,
++      source: options.row(input.source),
++      message: result.message,
++    }
++  }
++
 +  const create = (request: Request, agent?: Input["agent"]) => Effect.uninterruptible(
 +    Effect.gen(function* () {
 +      const deferred = yield* Deferred.make<void, Declined | Corrected>()
@@ -7171,7 +7244,7 @@ index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006f
 +        return item
 +      }
 +      if (options.pending.has(request.id) || reservedAsks.has(request.id))
-+        return yield* Effect.die(new Error(`Duplicate pending permission ID: ${request.id}`))
++        return yield* options.duplicate(request.id)
 +      if (patchApproval) {
 +        patchApproval.requestID = request.id
 +        yield* Effect.logInfo("patch awaiting permission", {
@@ -7205,7 +7278,7 @@ index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006f
 +  const ask: typeof original.ask = (input) => Effect.suspend(() => {
 +    const value = encoded({ ...input, id: input.id ?? options.makeID() })
 +    if (originalInputs.has(value.id!) || options.pending.has(value.id!) || reservedAsks.has(value.id!))
-+      return Effect.die(new Error(`Duplicate pending permission ID: ${value.id}`))
++      return Effect.fail(options.duplicate(value.id!))
 +    originalInputs.set(value.id!, value)
 +    return invoke(original.ask(value), value, true).pipe(
 +      Effect.tap((result) => Effect.sync(() => {
@@ -7265,7 +7338,7 @@ index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006f
 +      const item = yield* callbacks.get(input.requestID)
 +      if (!item) return yield* options.missingRequest(input.requestID)
 +      const current = yield* reevaluate(item, false)
-+      if (input.reply === "always" && current.effect !== "deny")
++      if (input.reply === "always" && current.effect !== "deny" && item.request.save?.length && "save" in current && current.save && !("required" in current && current.required))
 +        return yield* stock.pipe(Effect.provideService(ProjectApprovalAction, SessionGrant.projectAction(item.request)))
 +      const effect = current.effect === "deny" ? "deny" as const : "allow" as const
 +      yield* callbacks.batch([{ pending: item, effect }], (guard) => Effect.gen(function* () {
@@ -7300,7 +7373,7 @@ index 0000000000000000000000000000000000000000..486d7ce87875de7c0aade191dd06006f
 +  })
 +  if (binding.connect) return yield* Effect.die(new Error("Duplicate permission runtime binding"))
 +  binding.connect = connect
-+  return { evaluate, request, create }
++  return { evaluate, create, request }
 +})
 diff --git a/packages/core/src/personalize/plugin-registration.ts b/packages/core/src/personalize/plugin-registration.ts
 new file mode 100644
@@ -7476,10 +7549,11 @@ index 0000000000000000000000000000000000000000..36647b29e1750e2f5d13dca534d6a010
 +})
 diff --git a/packages/core/src/personalize/title-request.ts b/packages/core/src/personalize/title-request.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..655e18271098ee5144a03e5228ad06db524ea0a1
+index 0000000000000000000000000000000000000000..180e90a9de4fb7b10cbbff4ae6e6ec2bac6e2e87
 --- /dev/null
 +++ b/packages/core/src/personalize/title-request.ts
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,45 @@
++import { Api } from "@opencode/ai/internal"
 +import { Message, SystemPart } from "@opencode/ai/effect"
 +import { TextBoundary } from "@opencode/util/text-boundary"
 +import { Effect } from "effect"
@@ -7503,13 +7577,13 @@ index 0000000000000000000000000000000000000000..655e18271098ee5144a03e5228ad06db
 +    .flatMap((part) => part.type === "text" ? [part.text] : [])
 +    .join(" ")
 +  const { maxTokens: requestedMaxTokens, ...request } = prepared.request
-+  const baseURL = request.model.route.endpoint.baseURL
-+  const codex = baseURL && URL.canParse(baseURL) && new URL(baseURL).origin === "https://chatgpt.com" &&
++  const baseURL = Api.baseURL(Api.record(request.model.api).baseURL, request.model.id)
++  const codex = typeof baseURL === "string" && URL.canParse(baseURL) && new URL(baseURL).origin === "https://chatgpt.com" &&
 +    new URL(baseURL).pathname.startsWith("/backend-api/codex")
 +  const maxTokens = codex ? undefined : Math.min(requestedMaxTokens ?? outputLimit, outputLimit)
-+  const providerOptions = codex || !request.providerOptions
-+    ? request.providerOptions
-+    : Object.fromEntries(Object.entries(request.providerOptions).map(([key, value]) => [
++  const native = codex || !request.native
++    ? request.native
++    : Object.fromEntries(Object.entries(request.native).map(([key, value]) => [
 +        key,
 +        outputTokenKeys.has(key) && typeof value === "number" ? Math.min(value, outputLimit) : value,
 +      ]))
@@ -7518,7 +7592,7 @@ index 0000000000000000000000000000000000000000..655e18271098ee5144a03e5228ad06db
 +    request: {
 +      ...request,
 +      ...(maxTokens === undefined ? {} : { maxTokens }),
-+      providerOptions,
++      native,
 +      system: [SystemPart.make(instruction)],
 +      messages: [Message.user(TextBoundary.head(safeText, 1_000))],
 +    },
@@ -8920,14 +8994,18 @@ index 0000000000000000000000000000000000000000..9ef3aa6f94f9b541327ec333b58742bf
 +)
 diff --git a/packages/core/test/permission/service-fixture.mjs b/packages/core/test/permission/service-fixture.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..cc5f4c0888f5c40ab93a886b9d1131f4c32e5588
+index 0000000000000000000000000000000000000000..42eecad85bc2b3293aa2777924e5f9bf641feaa9
 --- /dev/null
 +++ b/packages/core/test/permission/service-fixture.mjs
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,222 @@
 +import assert from "node:assert/strict"
-+import { Context, Effect, Schema, Semaphore } from "effect"
++import { Context, Effect, Schema, Semaphore, Stream } from "effect"
 +
 +const service = (name) => Context.Service(`permission-node-test/${name}`)
++export const Config = { Service: service("Config"), node: {} }
++export const ConfigIntegration = { Document: class {} }
++export const Environment = { Service: service("Environment"), node: {}, localID: "local" }
++export const Machines = { Service: service("Machines"), node: {} }
 +export const Agent = { Service: service("Agent"), node: {}, ID: Schema.String }
 +export const Bus = { Service: service("Bus"), node: {} }
 +export const Location = { Service: service("Location"), node: {} }
@@ -9114,8 +9192,10 @@ index 0000000000000000000000000000000000000000..cc5f4c0888f5c40ab93a886b9d1131f4
 +      for (const event of log) project(event.type, event.data)
 +    },
 +    services: [
++      [Config.Service, { entries: () => Effect.succeed([]) }],
 +      [Agent.Service, { resolve: () => Effect.sync(() => ({ permissions: [...agentRules] })) }],
 +      [Bus.Service, {
++        subscribe: () => Stream.empty,
 +        publish,
 +        publishChecked,
 +        listen: (listener) => Effect.sync(() => {
@@ -9168,10 +9248,10 @@ index 0000000000000000000000000000000000000000..dabb1078c40ac38390146b6943434154
 +}
 diff --git a/packages/core/test/personalize-plugin-registration.test.ts b/packages/core/test/personalize-plugin-registration.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..a652ed4e692fd0d498cbdc19c87a4444e89d70da
+index 0000000000000000000000000000000000000000..2f40525ac799f599fdb97415c897055ad2a87512
 --- /dev/null
 +++ b/packages/core/test/personalize-plugin-registration.test.ts
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,89 @@
 +import { expect, test } from "bun:test"
 +import { Effect } from "effect"
 +import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -9245,7 +9325,10 @@ index 0000000000000000000000000000000000000000..a652ed4e692fd0d498cbdc19c87a4444
 +        Reflect.set(event, "system", undefined)
 +        Reflect.set(event, "messages", undefined)
 +      }))
++      let seen: unknown
++      yield* hooks.register("session", name, (event) => Effect.sync(() => { seen = event.messages }))
 +      const result = yield* hooks.trigger("session", name, input())
++      expect(seen).toEqual(messages)
 +      expect(result.messages).toEqual(messages)
 +      expect(Array.isArray(result.system)).toBe(true)
 +      expect(result.system.length).toBe(1)
@@ -11997,10 +12080,10 @@ index 0000000000000000000000000000000000000000..a5cdd2a48ace9700c790b0fa0698b685
 +}
 diff --git a/packages/core/test/permission/service.node-suite.mjs b/packages/core/test/permission/service.node-suite.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d08099b442e0a3fc7630f87838b1b510ba324a73
+index 0000000000000000000000000000000000000000..c38e4599fb69fb10242a7121bbc664d2e347bd6a
 --- /dev/null
 +++ b/packages/core/test/permission/service.node-suite.mjs
-@@ -0,0 +1,586 @@
+@@ -0,0 +1,587 @@
 +// Executed by service.node.test.mjs in Node, including during Bun discovery.
 +import { test } from "node:test"
 +import assert from "node:assert/strict"
@@ -12019,6 +12102,7 @@ index 0000000000000000000000000000000000000000..d08099b442e0a3fc7630f87838b1b510
 +  ? pathToFileURL(`${process.env.PERSONALIZE_PACKAGES.replace(/[\\/]$/, "")}/`)
 +  : new URL("../../../", import.meta.url)
 +const stubs = new Set([
++  "config.js", "config/integration.js", "environment/index.js", "machine/machines.js",
 +  "agent.js", "bus.js", "location/index.js", "session/store.js", "session/projector.js", "session/errors.js",
 +  "permission/saved.js", "plugin/hooks.js", "database/database.js", "session/sql.js",
 +  "layer/location-node.js", "project/schema.js", "location.js", "session/error.js", "session/schema.js",
@@ -13655,60 +13739,39 @@ index 3a9726624067620cbd97fae948f20eccfce40726..5b738363d4eebd45fc53f1f536fa012b
    return {
      state: { status: "idle", attempt: state.attempt },
 diff --git a/packages/app/src/session/requests/session-permission-dock.tsx b/packages/app/src/session/requests/session-permission-dock.tsx
-index bb4ca07d4451ab2cda75aa2f7b00366acecaa18f..4adfe26e1671d374986f0a68aab22737ef21c113 100644
+index 12a909421791693cf85f74cef75978050f3d1482..f9052f4af7e732e3cbee2bd5e57799e76666f2d7 100644
 --- a/packages/app/src/session/requests/session-permission-dock.tsx
 +++ b/packages/app/src/session/requests/session-permission-dock.tsx
-@@ -1,7 +1,6 @@
+@@ -1,5 +1,6 @@
  import { Option, Schema } from "effect"
  import { For, Show } from "solid-js"
--import type { PermissionRequest } from "@opencode/client/promise"
--import { Button } from "@opencode/ui/button"
 +import { PermissionControls, type PermissionControlsProps } from "./permission-controls"
+ import type { PermissionRequest } from "@opencode/client/promise"
+ import { Button } from "@opencode/ui/button"
  import { DockPrompt } from "@opencode/session-ui/dock-prompt"
- import { Icon } from "@opencode/ui/icon"
- import { useLanguage } from "@/runtime/i18n/language"
-@@ -10,11 +9,7 @@ const decodeToolInput = Schema.decodeUnknownOption(Schema.Record(Schema.String,
- 
- const isString = Schema.is(Schema.String)
- 
--export function SessionPermissionDock(props: {
--  request: PermissionRequest
--  responding: boolean
+@@ -13,7 +14,7 @@ const isString = Schema.is(Schema.String)
+ export function SessionPermissionDock(props: {
+   request: PermissionRequest
+   responding: boolean
 -  onDecide: (response: "once" | "always" | "reject") => void
--}) {
-+export function SessionPermissionDock(props: PermissionControlsProps) {
++  onDecide: PermissionControlsProps["onDecide"]
+ }) {
    const language = useLanguage()
  
-   const toolDescription = () => {
-@@ -48,22 +43,7 @@ export function SessionPermissionDock(props: {
-       footer={
+@@ -45,7 +46,7 @@ export function SessionPermissionDock(props: {
+           <div data-slot="permission-header-title">{language.t("notification.permission.title")}</div>
+         </div>
+       }
+-      footer={
++      footer={props.request.metadata?.required !== true ? <><div /><PermissionControls {...props} /></> :
          <>
            <div />
--          <div data-slot="permission-footer-actions">
--            <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
--              {language.t("ui.permission.deny")}
--            </Button>
--            <Button
--              variant="neutral"
--              size="normal"
--              onClick={() => props.onDecide("always")}
--              disabled={props.responding}
--            >
--              {language.t("ui.permission.allowAlways")}
--            </Button>
--            <Button variant="submit" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
--              {language.t("ui.permission.allowOnce")}
--            </Button>
--          </div>
-+          <PermissionControls request={props.request} responding={props.responding} onDecide={props.onDecide} />
-         </>
-       }
-     >
+           <div data-slot="permission-footer-actions">
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
-index 0a8147e5645d77dd0a66956830205982f124b427..188e2c88eeb4eefc164f49f3a2c7261fe7165487 100644
+index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7c44834e6 100644
 --- a/packages/client/src/promise/generated/types.ts
 +++ b/packages/client/src/promise/generated/types.ts
-@@ -318,7 +318,34 @@ export type CommandInfo = { name: string; description?: string }
+@@ -320,7 +320,34 @@ export type CommandInfo = { name: string; description?: string }
  
  export type RpcOutput = { output?: any }
  
@@ -13744,7 +13807,7 @@ index 0a8147e5645d77dd0a66956830205982f124b427..188e2c88eeb4eefc164f49f3a2c7261f
  
  export type PtyID = string
  
-@@ -2823,6 +2850,7 @@ export type ConfigEntry =
+@@ -2857,6 +2884,7 @@ export type ConfigEntry =
            }
          }
          experimental?: {
@@ -13752,7 +13815,7 @@ index 0a8147e5645d77dd0a66956830205982f124b427..188e2c88eeb4eefc164f49f3a2c7261f
            portable_shell_scanner?: boolean
            codemode_vm?: boolean
            all_flags?: boolean
-@@ -4656,8 +4684,35 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
+@@ -4698,8 +4726,35 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
  export type PermissionReplyInput = {
    readonly sessionID: string
    readonly requestID: string
@@ -13824,19 +13887,19 @@ index 8806276f3527ba23970938caffea4586a6e3266b..96a0ca529a8c8f9b679fb4c463ff093d
      }
    })
 diff --git a/packages/core/src/file-access.ts b/packages/core/src/file-access.ts
-index b1976a17f5e0f7625276357e5e8b0f0cedfc5324..efd48debb0ce1d4d5dae2a57014b654577c5cecd 100644
+index f1b816d2868e3dde36c3806e28afed9d1c6e14a0..17ec03ad5069b0b173b8b4c1ac385c076bc1e4ed 100644
 --- a/packages/core/src/file-access.ts
 +++ b/packages/core/src/file-access.ts
 @@ -6,2 +6,3 @@ import { Global } from "@opencode/util/global"
  import { Array, Context, Effect, Layer, Schema } from "effect"
 +import { externalMetadata, filesystemReadMetadata } from "./personalize/filesystem-permission.js"
  import path from "path"
-@@ -355,3 +356,3 @@ const layer = Layer.effect(
-         ...request,
+@@ -396,3 +397,3 @@ const layer = Layer.effect(
+         ...item,
 -        ...(metadata === undefined ? {} : { metadata }),
-+        ...(metadata === undefined ? {} : { metadata: externalMetadata(targets, metadata) }),
++        ...(metadata === undefined ? {} : { metadata: externalMetadata(item === request ? targets : warmed, metadata) }),
          ...Permission.invocation(context),
-@@ -382,7 +383,9 @@ const layer = Layer.effect(
+@@ -448,7 +449,9 @@ const layer = Layer.effect(
        // Filename recovery shares the directory approval, but checks the recovered file's own read rules.
 -      if (!sibling) yield* authorizeExternal([target], context)
 +      const metadata = yield* filesystemReadMetadata(target, environments)
@@ -13896,22 +13959,26 @@ index 6474d6090ae35c011219b4936651cf9322129696..cd879f07109e552d31b5f03ee554fbab
      const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
        const written = yield* fileMutation.writeTextPreservingBom({ target, content })
 diff --git a/packages/core/src/permission.ts b/packages/core/src/permission.ts
-index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf9625735bdf78d 100644
+index aa2e68323c5d0c61162c59782f8420c31cd40af7..45244ab3f0eacc0ba90169b5b85bedf2460befb0 100644
 --- a/packages/core/src/permission.ts
 +++ b/packages/core/src/permission.ts
-@@ -127,3 +127,3 @@ export interface Interface {
+@@ -167,3 +167,3 @@ export interface Interface {
    readonly allows: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
 -  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError>
 +  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError | PolicyError>
    readonly get: (id: ID) => Effect.Effect<Request | undefined>
-@@ -205,79 +205,15 @@ const layer = Layer.effect(
+@@ -247,97 +247,20 @@ const layer = Layer.effect(
  
 -    const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
+-      const statements = ManagedPolicy.statements(yield* config.entries())
 -      const base = yield* configured(input.sessionID, input.agent)
--      if (PermissionPolicy.evaluateAll(base, input.action, input.resources) === "deny")
+-      if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
 -        return { effect: "deny" as const, policy: base }
--      const effective = PermissionPolicy.fallback(base, yield* savedPolicy())
--      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources)
+-      const policy = ManagedPolicy.toolPolicy(statements, input, options)
+-      if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
+-      const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
+-      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
+-      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
 -      const event = yield* hooks.trigger("permission", "evaluate", {
 -        sessionID: input.sessionID,
 -        agent: input.agent,
@@ -13922,15 +13989,25 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -        effect,
 -      })
 -      const unattended = yield* Unattended
+-      if (event.effect !== "deny" && policy?.effect === "ask") {
+-        if (unattended === undefined)
+-          return { effect: "ask" as const, message: event.message, policy: effective, required: true }
+-        return {
+-          effect: "deny" as const,
+-          message: `Permission ${input.action} needs approval, and nobody is present to give it`,
+-          policy: effective,
+-        }
+-      }
+-      const save = saveDenied ? undefined : input.save
 -      if (event.effect !== "ask" || unattended === undefined)
--        return { effect: event.effect, message: event.message, policy: effective }
+-        return { effect: event.effect, message: event.message, policy: effective, save }
 -      // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
 -      // rather than inheriting the pre-hook `allow` from `effective`.
 -      const settled =
 -        effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
 -      if (
 -        (effect === "ask" || input.resources.length > 0) &&
--        PermissionPolicy.evaluateAll(settled, input.action, input.resources) === "allow"
+-        PermissionPolicy.evaluateAll(settled, input.action, input.resources, options) === "allow"
 -      )
 -        return { effect: "allow" as const, policy: effective }
 -      return {
@@ -13938,9 +14015,14 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -        message: `Permission ${input.action} needs approval, and nobody is present to give it`,
 -        policy: effective,
 -      }
-+    const { evaluate: evaluateInput, request, create } = yield* createPermissionRuntime({
-+      pending, configured, savedPolicy, row, bus, sessions, hooks,
-+      cleanMetadata: withoutUndefined,
++    const { evaluate: evaluateInput, create, request } = yield* createPermissionRuntime({
++      pending, configured, savedPolicy, row, bus, sessions, hooks, cleanMetadata: withoutUndefined,
++      options,
++      managed: (input) => Effect.map(config.entries(), (entries) => {
++        const statements = ManagedPolicy.statements(entries)
++        return { tool: ManagedPolicy.toolPolicy(statements, input, options), saveDenied: ManagedPolicy.saveDenied(statements, input, options) }
++      }),
++      duplicate: (requestID) => new AlreadyExistsError({ requestID }),
 +      unattended: Unattended,
 +      events: Permission.Event,
 +      makeID: () => ID.create(),
@@ -13962,16 +14044,21 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -        reason: result.message,
 -      })
 -
--    function request(input: AssertInput, message?: string): Request {
+-    function request(
+-      input: AssertInput,
+-      result: { readonly message?: string; readonly required?: boolean; readonly save?: readonly string[] },
+-    ): Request {
+-      const base = input.metadata && withoutUndefined(input.metadata)
+-      const metadata = result.required ? { ...base, required: true } : base
 -      return {
 -        id: input.id ?? ID.create(),
 -        sessionID: input.sessionID,
 -        action: input.action,
 -        resources: input.resources,
--        save: input.save,
--        metadata: input.metadata && withoutUndefined(input.metadata),
+-        save: result.save,
+-        metadata,
 -        source: row(input.source),
--        message,
+-        message: result.message,
 -      }
 -    }
 -
@@ -13984,8 +14071,7 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -            yield* Deferred.fail(deferred, new DeclinedError())
 -            return item
 -          }
--          if (pending.has(request.id))
--            return yield* Effect.die(new Error(`Duplicate pending permission ID: ${request.id}`))
+-          if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
 -          pending.set(request.id, item)
 -          yield* bus
 -            .publish(Permission.Event.Asked, request)
@@ -13995,7 +14081,7 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -      )
 -
      const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {
-@@ -417,3 +353,10 @@ function withoutUndefined(record: Record<string, unknown>): Record<string, unkno
+@@ -489,3 +412,10 @@ function withoutUndefined(record: Record<string, unknown>): Record<string, unkno
  
 -export const node = makeLocationNode({
 +import { permissionNode, createPermissionRuntime, InvalidPolicyError, type PolicyError } from "./personalize/permission-runtime.js"
@@ -14008,10 +14094,10 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 +export const node = permissionNode(makeLocationNode, {
    service: Service,
 diff --git a/packages/core/src/tool/mcp.ts b/packages/core/src/tool/mcp.ts
-index cd181b686e5fe2e46f51d91fe6ef83ac7b8ed009..b7d5a45f0f15f334814c5864cd5dad234fd18e16 100644
+index bde554e411bc3e432dfd7da97c7f852c9c8c9002..bf147732a8ee9b67d46a0395034d0a06f26172e6 100644
 --- a/packages/core/src/tool/mcp.ts
 +++ b/packages/core/src/tool/mcp.ts
-@@ -64,7 +64,7 @@ export const layer = Layer.effect(
+@@ -73,7 +73,7 @@ export const layer = Layer.effect(
                        action: name(tool.server, tool.name),
                        resources: ["*"],
                        save: ["*"],
@@ -14098,7 +14184,7 @@ index 520acb5395d3e47225d218fd3462528cab528631..c6b282c4fb405d77d10878181a3d4a30
                const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                  ripgrep.grep({
 diff --git a/packages/core/src/tool/plugin/mcp-resource.ts b/packages/core/src/tool/plugin/mcp-resource.ts
-index 9cf20e4a1f1201d33a816c8c7913e605d5f332be..3171e04014e6585abf5d2fb8653b8bd735aac771 100644
+index 2859d33e796cd195c24b8c4c145e81213b49cb44..c551b1c7fba814b66529636743cd3f481a68086c 100644
 --- a/packages/core/src/tool/plugin/mcp-resource.ts
 +++ b/packages/core/src/tool/plugin/mcp-resource.ts
 @@ -38,7 +38,7 @@ export const Plugin = {
@@ -14172,10 +14258,10 @@ index 963b691b2d50a015cb358878678695e7d2e6117e..c50561a6444dc426f21481b2a4008a41
                yield* Effect.forEach(
                  prepared,
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index c69ca2ab6e29eca181798ab6b0b8aa8ea99a733f..9dc4db1be4267f9ee727f6ff164c9d072f6989f5 100644
+index 195011e929c6f58624bc6598528e04179bf62b3b..59f501633f7c5a52fdaf15b273b16792de1143bd 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
-@@ -20,6 +20,7 @@ import { SessionMessage } from "../../session/message.js"
+@@ -24,6 +24,7 @@ import { SessionMessage } from "../../session/message.js"
  import { SessionSchema } from "../../session/schema.js"
  import { Shell } from "../../shell.js"
  import { ShellPermissions } from "../../shell/permissions.js"
@@ -14183,7 +14269,7 @@ index c69ca2ab6e29eca181798ab6b0b8aa8ea99a733f..9dc4db1be4267f9ee727f6ff164c9d07
  import { ShellSelect } from "../../shell/select.js"
  import { ShellResult } from "../../shell/result.js"
  import { toolFailure } from "../runtime.js"
-@@ -344,11 +345,7 @@ export const Plugin = {
+@@ -381,11 +382,7 @@ export const Plugin = {
            return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
          }),
        })
@@ -14409,7 +14495,7 @@ index 0000000000000000000000000000000000000000..807be253e172678c4bf964f341a9b81f
 +})
 +}
 diff --git a/packages/protocol/src/groups/permission.ts b/packages/protocol/src/groups/permission.ts
-index 16b96db34f749c33aaac4d794c10a7da4d46b4f6..d66601478ebea58dda868af5d401a60bec84719a 100644
+index d35906d90fc1df7eb8b07fbd990b0655c10d8c95..6ae9673deb624f300437bf2c0ef5a029f3c87278 100644
 --- a/packages/protocol/src/groups/permission.ts
 +++ b/packages/protocol/src/groups/permission.ts
 @@ -8,6 +8,7 @@ import { Context, Schema } from "effect"
@@ -14462,7 +14548,7 @@ index 41887ed9ea640cacba355eabda2d54561747afbc..6ad7c50fdf6c403abdd1b1dd288b9fd1
  const Asked = ephemeral({ type: "permission.asked", schema: Request.fields })
  const Replied = ephemeral({
 diff --git a/packages/server/src/handlers/permission.ts b/packages/server/src/handlers/permission.ts
-index 68d0543a4c158270200ae200ddede57bd07ba894..157b1c11dfbe10b26b53fd4c173ae71495ec0e0f 100644
+index 15ea4ae3b6e957c44b6d4057ac64b18de57e0281..8c63d8dbdbf75393d94aa9eed2360f694f09e837 100644
 --- a/packages/server/src/handlers/permission.ts
 +++ b/packages/server/src/handlers/permission.ts
 @@ -6,7 +6,7 @@ import { Session } from "@opencode/core/session"
@@ -14474,7 +14560,7 @@ index 68d0543a4c158270200ae200ddede57bd07ba894..157b1c11dfbe10b26b53fd4c173ae714
  import { locationErrors, response, sessionInfo } from "../location"
  import { missingSession } from "./session-error"
  
-@@ -79,7 +79,13 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission",
+@@ -89,7 +89,13 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission",
            const owned = yield* requireOwnedRequest(ctx.params.sessionID, ctx.params.requestID)
            yield* owned.permission
              .reply({ requestID: ctx.params.requestID, reply: ctx.payload.decision, message: ctx.payload.message })
@@ -15021,7 +15107,7 @@ index 3618f19e0f852e3f649118485bb8ab460650ae05..9c72f01e2686a3b3e2d08f892573b965
  }
  
 diff --git a/packages/core/src/bus.ts b/packages/core/src/bus.ts
-index a161dd28085f770d808ccc8a9e0ed6a5798f1324..da29058e81e648a68f915fd54de61b1d115a8a5d 100644
+index 68ecc44f8efc200d1ca93163d8dcc9fb152def4c..ac6da7ec01ffac6a68074af7666035792722a274 100644
 --- a/packages/core/src/bus.ts
 +++ b/packages/core/src/bus.ts
 @@ -16,6 +16,10 @@ import { SessionEvent } from "@opencode/schema/session-event"
@@ -15035,7 +15121,7 @@ index a161dd28085f770d808ccc8a9e0ed6a5798f1324..da29058e81e648a68f915fd54de61b1d
  
  export type Subscriber<D extends Event.Definition = Event.Definition> = (event: Event.Payload<D>) => Effect.Effect<void>
  export type Unsubscribe = Effect.Effect<void>
-@@ -448,6 +452,7 @@ export function configured(options?: Options) {
+@@ -449,6 +453,7 @@ export function configured(options?: Options) {
                    )
                    .pipe(Effect.catchIf(isSqlError, Effect.die))
                  if (committed) {
@@ -15043,7 +15129,7 @@ index a161dd28085f770d808ccc8a9e0ed6a5798f1324..da29058e81e648a68f915fd54de61b1d
                    committed.route()
                    yield* Effect.forEach(
                      pubsub.durable.get(committed.aggregateID) ?? [],
-@@ -910,6 +915,10 @@ export function configured(options?: Options) {
+@@ -917,6 +922,10 @@ export function configured(options?: Options) {
  
          return Service.of({
            publish,
@@ -15305,10 +15391,10 @@ index c6821682ea6b15345734b0b907b5cc526720ec1f..5cc49979590027396e13a6148e1b3180
            agent: invocation.agent,
            source: { type: "tool", messageID: invocation.messageID, id: invocation.id },
 diff --git a/packages/core/test/machine-path.test.ts b/packages/core/test/machine-path.test.ts
-index 3516e33854c26bd257d54b6c32f768a115835bc9..3e7000b483f4a81fe2af94cbddf6d37f1c512cf1 100644
+index 50bf142649894796b4f541d44a36babf145750ec..fc0b991c15ce8d9318bf7f94eee913829f766d8b 100644
 --- a/packages/core/test/machine-path.test.ts
 +++ b/packages/core/test/machine-path.test.ts
-@@ -163,6 +163,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
+@@ -165,6 +165,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
          : [
              Permission.node.replace(
                permissionLayer({
@@ -15316,7 +15402,7 @@ index 3516e33854c26bd257d54b6c32f768a115835bc9..3e7000b483f4a81fe2af94cbddf6d37f
                  assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
                }),
              ),
-@@ -197,65 +198,68 @@ const slash = (value: string) => value.replaceAll("\\", "/")
+@@ -199,65 +200,68 @@ const slash = (value: string) => value.replaceAll("\\", "/")
  const on = testEffect(Layer.succeed(Flag.Overrides, "machines"))
  const off = testEffect(Layer.succeed(Flag.Overrides, "-machines"))
  
@@ -15426,7 +15512,7 @@ index 3516e33854c26bd257d54b6c32f768a115835bc9..3e7000b483f4a81fe2af94cbddf6d37f
      }).pipe(Effect.provide(graph(fixture(tmp.path), true))),
    ),
  )
-@@ -1317,7 +1321,10 @@ on.effect("locks a typed path and a resolved target to one file through a symlin
+@@ -1319,7 +1323,10 @@ on.effect("locks a typed path and a resolved target to one file through a symlin
      return Effect.gen(function* () {
        yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "real")))
        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "real", "a"), "one"))
@@ -15439,10 +15525,10 @@ index 3516e33854c26bd257d54b6c32f768a115835bc9..3e7000b483f4a81fe2af94cbddf6d37f
        const fileMutation = yield* FileMutation.Service
        // The resolved target keeps the symlinked text; the typed path names the real directory.
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index de39c5b93d4460457b930379fb25195b229c9dfe..a7cadae92c97530f1c97715b7d8fb021c163c84d 100644
+index ac9c65bc8feba37bbb3c97dd14d268a0064fca14..abb6d5ccaa0ac0342e609e5cb3949405def75410 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -65,6 +65,13 @@ let denyAction: string | undefined
+@@ -84,6 +84,13 @@ let denyAction: string | undefined
  let afterPermission = (_input: Permission.AssertInput): Effect.Effect<void> => Effect.void
  
  const permission = permissionLayer({
@@ -15456,7 +15542,7 @@ index de39c5b93d4460457b930379fb25195b229c9dfe..a7cadae92c97530f1c97715b7d8fb021
    assert: (input) =>
      Effect.sync(() => assertions.push(input)).pipe(
        Effect.andThen(Effect.suspend(() => afterPermission(input))),
-@@ -375,572 +382,9 @@ const runPermissionCommand = (
+@@ -465,572 +472,9 @@ const runPermissionCommand = (
      return { exit, requests }
    }).pipe(Effect.scoped, Effect.timeout(Duration.seconds(15)))
  
@@ -16032,7 +16118,7 @@ index de39c5b93d4460457b930379fb25195b229c9dfe..a7cadae92c97530f1c97715b7d8fb021
  
  describe("ShellTool", () => {
    it.live(
-@@ -1407,9 +851,9 @@ describe("ShellTool", () => {
+@@ -1989,9 +1433,9 @@ describe("ShellTool", () => {
                status: "error",
                error: { message: expect.stringContaining("Permission denied: shell") },
              })
@@ -16045,10 +16131,10 @@ index de39c5b93d4460457b930379fb25195b229c9dfe..a7cadae92c97530f1c97715b7d8fb021
              expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "marker")).exists())).toBe(false)
            }).pipe(
 diff --git a/packages/core/test/mcp/tool.test.ts b/packages/core/test/mcp/tool.test.ts
-index 7f4ad38f7a2826cf4b40cd425afc63f52deea961..068aeea817f4b399f76ae52e4fda40b6696bb133 100644
+index 59284c827497b00106d65f36f448de5332df6bb6..064e5e542ac5c2e62c1b1efa54964ccb5baa8c7f 100644
 --- a/packages/core/test/mcp/tool.test.ts
 +++ b/packages/core/test/mcp/tool.test.ts
-@@ -136,7 +136,7 @@ describe("MCP tools", () => {
+@@ -162,7 +162,7 @@ describe("MCP tools", () => {
        expect(asked[0]).toMatchObject({
          action: "fixture_echo",
          resources: ["*"],
@@ -16057,7 +16143,7 @@ index 7f4ad38f7a2826cf4b40cd425afc63f52deea961..068aeea817f4b399f76ae52e4fda40b6
          sessionID: SESSION,
        })
        expect(server.seen.calls).toEqual([])
-@@ -212,7 +212,10 @@ describe("MCP tools", () => {
+@@ -238,7 +238,10 @@ describe("MCP tools", () => {
          text("hello"),
          { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
        ])
@@ -16070,10 +16156,10 @@ index 7f4ad38f7a2826cf4b40cd425afc63f52deea961..068aeea817f4b399f76ae52e4fda40b6
          'return await tools.opencode.read_mcp_resource({ server: "missing", uri: "docs://readme" })',
        )
 diff --git a/packages/core/test/automation.test.ts b/packages/core/test/automation.test.ts
-index e27b69c7d74391778d3ad38782a2a962da28e1b9..b0656b4d7cf227e413b151f48466de3d17042947 100644
+index b1089a375e69213a087430c156355a835b361554..e2b8f220987655e74d6a87676a445ad01b4b5764 100644
 --- a/packages/core/test/automation.test.ts
 +++ b/packages/core/test/automation.test.ts
-@@ -195,6 +195,7 @@ const locations = makeGlobalNode({
+@@ -204,6 +204,7 @@ const locations = makeGlobalNode({
      Effect.gen(function* () {
        const app = yield* App.Service
        const bus = yield* Bus.Service
@@ -16081,7 +16167,7 @@ index e27b69c7d74391778d3ad38782a2a962da28e1b9..b0656b4d7cf227e413b151f48466de3d
        const store = yield* SessionStore.Service
        const saved = yield* PermissionSaved.Service
        const projects = yield* Project.Service
-@@ -238,6 +239,7 @@ const locations = makeGlobalNode({
+@@ -247,6 +248,7 @@ const locations = makeGlobalNode({
                      replacements: [
                        App.node.replace(Layer.succeed(App.Service, app)),
                        Bus.node.replace(Layer.succeed(Bus.Service, bus)),
@@ -16089,21 +16175,21 @@ index e27b69c7d74391778d3ad38782a2a962da28e1b9..b0656b4d7cf227e413b151f48466de3d
                        Config.node.replace(
                          ref.directory === enabledDirectory || ref.directory === missingDirectory
                            ? enabled
-@@ -263,7 +265,7 @@ const locations = makeGlobalNode({
+@@ -282,7 +284,7 @@ const locations = makeGlobalNode({
        )
      }),
    ),
 -  deps: [App.node, Bus.node, SessionStore.node, PermissionSaved.node, Project.node],
 +  deps: [App.node, Bus.node, Database.node, SessionStore.node, PermissionSaved.node, Project.node],
  })
- const it = testEffect(
-   AppNodeBuilder.build(
+ const automationLayer = AppNodeBuilder.build(
+   LayerNode.group([
 diff --git a/packages/core/test/shell-restart.test.ts b/packages/core/test/shell-restart.test.ts
-index edc22f48ba233a66244ddcb1a48a14c19c4b9a0f..99f68ebfb68cb5d23b5b690eb2e71bdcfa4c4c6d 100644
+index 5e0e0c42cbc8ec0f8a25279ccda0313536746e02..46a0797ff850afbd23a371f4eedf5ec74069c729 100644
 --- a/packages/core/test/shell-restart.test.ts
 +++ b/packages/core/test/shell-restart.test.ts
-@@ -89,7 +89,7 @@ const world = Effect.gen(function* () {
-           LayerNodePlatform.llmClient.replace(Layer.succeedContext(Context.pick(LLMClient.Service)(llm))),
+@@ -96,7 +96,7 @@ const world = Effect.gen(function* () {
+           LayerNodePlatform.aiClient.replace(Layer.succeedContext(Context.pick(AI.Service)(llm))),
            PersistentPty.node.replace(PersistentPty.configured(daemon.options)),
            Environment.node.replace(recordingEnvironmentLayer(spawns)),
 -          Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
@@ -16112,10 +16198,10 @@ index edc22f48ba233a66244ddcb1a48a14c19c4b9a0f..99f68ebfb68cb5d23b5b690eb2e71bdc
            offlineModels,
            model,
 diff --git a/packages/core/test/session-cwd.test.ts b/packages/core/test/session-cwd.test.ts
-index 865f522ada8a8b9dae3a805f5248f1a443199acd..9665fe12d57810c17531e55f370ec03c8838d5c2 100644
+index 082d80ac959824c7140436c23c100fc3e367aee2..a77d285bb7f742dd756d92573149b237781aa78e 100644
 --- a/packages/core/test/session-cwd.test.ts
 +++ b/packages/core/test/session-cwd.test.ts
-@@ -275,6 +275,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
+@@ -277,6 +277,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
              Permission.node.replace(
                permissionLayer({
                  assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
@@ -16189,10 +16275,10 @@ index e09ef9bb286bb9db445daf42c86d8b12af92cf5e..b765aa335a280208e35021d449fa25ef
      acp
        .waitForMessage(
 diff --git a/packages/core/test/subagent-idle-e2e.test.ts b/packages/core/test/subagent-idle-e2e.test.ts
-index ee73226c7fd7c749f397ef8cb2fb466631eacc55..e30c39a4ad023b109fbb305980a3ba65a82c62c3 100644
+index 6541baba45d052ee8026579e00d5c2d34da0a3e8..f62c5bb9e0c1148434bbd8b33cd0c995e1dbc05a 100644
 --- a/packages/core/test/subagent-idle-e2e.test.ts
 +++ b/packages/core/test/subagent-idle-e2e.test.ts
-@@ -58,6 +58,22 @@ const pluginSupervisor = makeLocationNode({
+@@ -59,6 +59,22 @@ const pluginSupervisor = makeLocationNode({
    layer: Layer.effectDiscard(
      Effect.gen(function* () {
        const hooks = yield* PluginHooks.Service
@@ -16216,10 +16302,10 @@ index ee73226c7fd7c749f397ef8cb2fb466631eacc55..e30c39a4ad023b109fbb305980a3ba65
        yield* registerToolPlugin(ShellTool.Plugin)
      }),
 diff --git a/packages/sdk/test/embedded.test.ts b/packages/sdk/test/embedded.test.ts
-index 99d9663bb170360a19914beeaae4e40b316bf42e..36cd6b56469dde6309f6a8a64419c0f2c4513c3f 100644
+index e59be099da56be4ee834ab86c07326e9bd1a129f..1d518c6ff3acf81a6bf673d10e09dd5e19a01ee6 100644
 --- a/packages/sdk/test/embedded.test.ts
 +++ b/packages/sdk/test/embedded.test.ts
-@@ -665,6 +665,18 @@ it.live(
+@@ -670,6 +670,18 @@ it.live(
          expect(calls).toEqual([])
  
          yield* opencode.sessions.prompt({ sessionID: session.id, text: "Run echo" })
@@ -16239,7 +16325,7 @@ index 99d9663bb170360a19914beeaae4e40b316bf42e..36cd6b56469dde6309f6a8a64419c0f2
          // starts provisioning and blocks inside the tool call until the provider is ready.
          yield* Deferred.await(createStarted).pipe(
 diff --git a/packages/core/test/automation-shell.test.ts b/packages/core/test/automation-shell.test.ts
-index d6acd8d4e3fa509ae1366e1d7ef167021975b242..d16a4012a6788192c9d3ebf6b3601f7509344d66 100644
+index d5d0cb9e290d4e922470e5c09abbd5fb85afd678..e90ffed7edab3e8c479c2eb18e3b174ffdcdbe03 100644
 --- a/packages/core/test/automation-shell.test.ts
 +++ b/packages/core/test/automation-shell.test.ts
 @@ -14,6 +14,7 @@ import { SessionEvent } from "@opencode/core/session/event"
@@ -16250,7 +16336,7 @@ index d6acd8d4e3fa509ae1366e1d7ef167021975b242..d16a4012a6788192c9d3ebf6b3601f75
  import { AbsolutePath } from "@opencode/schema/schema"
  import { Tool } from "@opencode/schema/tool"
  import { Workspace } from "@opencode/core/workspace"
-@@ -316,6 +317,26 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
+@@ -348,6 +349,26 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
      }).pipe(instances.provide(session))
      // An unexpected extra request would keep creation waiting for approval.
      const created = yield* Fiber.join(creating).pipe(Effect.timeout("10 seconds"))
@@ -16278,10 +16364,10 @@ index d6acd8d4e3fa509ae1366e1d7ef167021975b242..d16a4012a6788192c9d3ebf6b3601f75
      const database = yield* Database.Service
      yield* database.db
 diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
-index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..7202b22fe47f0f579e4abda2d63401f685e70799 100644
+index e57dad1a7717b36aaff2b3515c02e867700bcf06..c46c3d08db59c3940994bfdb1e864a895126f602 100644
 --- a/packages/core/test/session-runner.test.ts
 +++ b/packages/core/test/session-runner.test.ts
-@@ -1006,108 +1006,6 @@ const prepareTitleGeneration = Effect.gen(function* () {
+@@ -1032,108 +1032,6 @@ const prepareTitleGeneration = Effect.gen(function* () {
  
 -const watchRename = Effect.fnUntraced(function* (sessionID: Session.ID) {
 -  const bus = yield* Bus.Service
@@ -16393,11 +16479,11 @@ index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..7202b22fe47f0f579e4abda2d63401f6
 -  })
 +  titleRunnerScenarios({ scenario, prepareTitleGeneration, sessionID, invalidRequest, providerRejected })
  
-@@ -2721,2 +2619,3 @@ describe("SessionRunnerLLM", () => {
+@@ -2759,2 +2657,3 @@ describe("SessionRunnerLLM", () => {
    scenario("moves the epoch at compaction and narrates later changes", function* (s) {
 +    yield* s.llm.push(TestLLM.text("Answered first", "epoch-first"))
      yield* s.runPrompt("First")
-@@ -3817,5 +3716,6 @@ describe("SessionRunnerLLM", () => {
+@@ -3862,5 +3761,6 @@ describe("SessionRunnerLLM", () => {
      expect(userTexts(s.requests[0]).at(-1)).toContain("## Objective")
 -    expect(userTexts(s.requests[1])).toHaveLength(1)
 +    expect(userTexts(s.requests[1])).toHaveLength(2)
@@ -16407,10 +16493,10 @@ index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..7202b22fe47f0f579e4abda2d63401f6
 +    expect(userTexts(s.requests[1])[1]).toBe("Recent exact request ".repeat(180))
  
 diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
-index 6200f7a482dbdac9641575961ea61468e8547795..ab7706d9d7630d881d90ea72062d3ad8784ebb4c 100644
+index e2e534805730cc4c469e3982ae3b982493bade14..90c9753d57e79dfe9ec9b5f73acc53cf485f35f8 100644
 --- a/packages/client/src/solid/data.ts
 +++ b/packages/client/src/solid/data.ts
-@@ -2284,21 +2284,46 @@ export function createData(config: CreateDataInput) {
+@@ -2305,21 +2305,46 @@ export function createData(config: CreateDataInput) {
          sync(sessionID: string) {
            return sync.run(`session.permission:${sessionID}`, async () => {
              const started = deletionEpoch
@@ -16548,10 +16634,10 @@ index 5c9553d47d03f6f53d95b160becbda7c4c36ad62..e2380f7b88080be9d2aaa6cd9dcf6d73
 +  }
 +})
 diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
-index e9f18f5ce6a3c12da1f1a12b1669e01d46b9fe57..7147790fa3a0eae7f2c05192a1b70bcc49044dab 100644
+index 294176bd7cda7f31b12348a277b680bd2093d39d..c0856101a87e62f803ba3be4a0cccb46194afe4e 100644
 --- a/packages/core/src/session/runner/llm.ts
 +++ b/packages/core/src/session/runner/llm.ts
-@@ -19,6 +19,7 @@ import { SessionInbox } from "../inbox.js"
+@@ -20,6 +20,7 @@ import { SessionInbox } from "../inbox.js"
  import { SessionBackground } from "../background.js"
  import { Job } from "../../job.js"
  import { SessionHistory } from "../history.js"
@@ -16559,7 +16645,7 @@ index e9f18f5ce6a3c12da1f1a12b1669e01d46b9fe57..7147790fa3a0eae7f2c05192a1b70bcc
  import { SessionModelRequest } from "../model-request.js"
  import { SessionModelTransport } from "../model-transport.js"
  import { SessionMessage } from "../message.js"
-@@ -266,7 +267,7 @@ const layer = Layer.effect(
+@@ -280,7 +281,7 @@ const layer = Layer.effect(
            model: loaded.model,
            tools: loaded.tools,
            initial: loaded.initial,

@@ -100,60 +100,39 @@ index 3a9726624067620cbd97fae948f20eccfce40726..5b738363d4eebd45fc53f1f536fa012b
    return {
      state: { status: "idle", attempt: state.attempt },
 diff --git a/packages/app/src/session/requests/session-permission-dock.tsx b/packages/app/src/session/requests/session-permission-dock.tsx
-index bb4ca07d4451ab2cda75aa2f7b00366acecaa18f..4adfe26e1671d374986f0a68aab22737ef21c113 100644
+index 12a909421791693cf85f74cef75978050f3d1482..f9052f4af7e732e3cbee2bd5e57799e76666f2d7 100644
 --- a/packages/app/src/session/requests/session-permission-dock.tsx
 +++ b/packages/app/src/session/requests/session-permission-dock.tsx
-@@ -1,7 +1,6 @@
+@@ -1,5 +1,6 @@
  import { Option, Schema } from "effect"
  import { For, Show } from "solid-js"
--import type { PermissionRequest } from "@opencode/client/promise"
--import { Button } from "@opencode/ui/button"
 +import { PermissionControls, type PermissionControlsProps } from "./permission-controls"
+ import type { PermissionRequest } from "@opencode/client/promise"
+ import { Button } from "@opencode/ui/button"
  import { DockPrompt } from "@opencode/session-ui/dock-prompt"
- import { Icon } from "@opencode/ui/icon"
- import { useLanguage } from "@/runtime/i18n/language"
-@@ -10,11 +9,7 @@ const decodeToolInput = Schema.decodeUnknownOption(Schema.Record(Schema.String,
- 
- const isString = Schema.is(Schema.String)
- 
--export function SessionPermissionDock(props: {
--  request: PermissionRequest
--  responding: boolean
+@@ -13,7 +14,7 @@ const isString = Schema.is(Schema.String)
+ export function SessionPermissionDock(props: {
+   request: PermissionRequest
+   responding: boolean
 -  onDecide: (response: "once" | "always" | "reject") => void
--}) {
-+export function SessionPermissionDock(props: PermissionControlsProps) {
++  onDecide: PermissionControlsProps["onDecide"]
+ }) {
    const language = useLanguage()
  
-   const toolDescription = () => {
-@@ -48,22 +43,7 @@ export function SessionPermissionDock(props: {
-       footer={
+@@ -45,7 +46,7 @@ export function SessionPermissionDock(props: {
+           <div data-slot="permission-header-title">{language.t("notification.permission.title")}</div>
+         </div>
+       }
+-      footer={
++      footer={props.request.metadata?.required !== true ? <><div /><PermissionControls {...props} /></> :
          <>
            <div />
--          <div data-slot="permission-footer-actions">
--            <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
--              {language.t("ui.permission.deny")}
--            </Button>
--            <Button
--              variant="neutral"
--              size="normal"
--              onClick={() => props.onDecide("always")}
--              disabled={props.responding}
--            >
--              {language.t("ui.permission.allowAlways")}
--            </Button>
--            <Button variant="submit" size="normal" onClick={() => props.onDecide("once")} disabled={props.responding}>
--              {language.t("ui.permission.allowOnce")}
--            </Button>
--          </div>
-+          <PermissionControls request={props.request} responding={props.responding} onDecide={props.onDecide} />
-         </>
-       }
-     >
+           <div data-slot="permission-footer-actions">
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
-index 0a8147e5645d77dd0a66956830205982f124b427..188e2c88eeb4eefc164f49f3a2c7261fe7165487 100644
+index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7c44834e6 100644
 --- a/packages/client/src/promise/generated/types.ts
 +++ b/packages/client/src/promise/generated/types.ts
-@@ -318,7 +318,34 @@ export type CommandInfo = { name: string; description?: string }
+@@ -320,7 +320,34 @@ export type CommandInfo = { name: string; description?: string }
  
  export type RpcOutput = { output?: any }
  
@@ -189,7 +168,7 @@ index 0a8147e5645d77dd0a66956830205982f124b427..188e2c88eeb4eefc164f49f3a2c7261f
  
  export type PtyID = string
  
-@@ -2823,6 +2850,7 @@ export type ConfigEntry =
+@@ -2857,6 +2884,7 @@ export type ConfigEntry =
            }
          }
          experimental?: {
@@ -197,7 +176,7 @@ index 0a8147e5645d77dd0a66956830205982f124b427..188e2c88eeb4eefc164f49f3a2c7261f
            portable_shell_scanner?: boolean
            codemode_vm?: boolean
            all_flags?: boolean
-@@ -4656,8 +4684,35 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
+@@ -4698,8 +4726,35 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
  export type PermissionReplyInput = {
    readonly sessionID: string
    readonly requestID: string
@@ -269,19 +248,19 @@ index 8806276f3527ba23970938caffea4586a6e3266b..96a0ca529a8c8f9b679fb4c463ff093d
      }
    })
 diff --git a/packages/core/src/file-access.ts b/packages/core/src/file-access.ts
-index b1976a17f5e0f7625276357e5e8b0f0cedfc5324..efd48debb0ce1d4d5dae2a57014b654577c5cecd 100644
+index f1b816d2868e3dde36c3806e28afed9d1c6e14a0..17ec03ad5069b0b173b8b4c1ac385c076bc1e4ed 100644
 --- a/packages/core/src/file-access.ts
 +++ b/packages/core/src/file-access.ts
 @@ -6,2 +6,3 @@ import { Global } from "@opencode/util/global"
  import { Array, Context, Effect, Layer, Schema } from "effect"
 +import { externalMetadata, filesystemReadMetadata } from "./personalize/filesystem-permission.js"
  import path from "path"
-@@ -355,3 +356,3 @@ const layer = Layer.effect(
-         ...request,
+@@ -396,3 +397,3 @@ const layer = Layer.effect(
+         ...item,
 -        ...(metadata === undefined ? {} : { metadata }),
-+        ...(metadata === undefined ? {} : { metadata: externalMetadata(targets, metadata) }),
++        ...(metadata === undefined ? {} : { metadata: externalMetadata(item === request ? targets : warmed, metadata) }),
          ...Permission.invocation(context),
-@@ -382,7 +383,9 @@ const layer = Layer.effect(
+@@ -448,7 +449,9 @@ const layer = Layer.effect(
        // Filename recovery shares the directory approval, but checks the recovered file's own read rules.
 -      if (!sibling) yield* authorizeExternal([target], context)
 +      const metadata = yield* filesystemReadMetadata(target, environments)
@@ -341,22 +320,26 @@ index 6474d6090ae35c011219b4936651cf9322129696..cd879f07109e552d31b5f03ee554fbab
      const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
        const written = yield* fileMutation.writeTextPreservingBom({ target, content })
 diff --git a/packages/core/src/permission.ts b/packages/core/src/permission.ts
-index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf9625735bdf78d 100644
+index aa2e68323c5d0c61162c59782f8420c31cd40af7..45244ab3f0eacc0ba90169b5b85bedf2460befb0 100644
 --- a/packages/core/src/permission.ts
 +++ b/packages/core/src/permission.ts
-@@ -127,3 +127,3 @@ export interface Interface {
+@@ -167,3 +167,3 @@ export interface Interface {
    readonly allows: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
 -  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError>
 +  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError | PolicyError>
    readonly get: (id: ID) => Effect.Effect<Request | undefined>
-@@ -205,79 +205,15 @@ const layer = Layer.effect(
+@@ -247,97 +247,20 @@ const layer = Layer.effect(
  
 -    const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
+-      const statements = ManagedPolicy.statements(yield* config.entries())
 -      const base = yield* configured(input.sessionID, input.agent)
--      if (PermissionPolicy.evaluateAll(base, input.action, input.resources) === "deny")
+-      if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
 -        return { effect: "deny" as const, policy: base }
--      const effective = PermissionPolicy.fallback(base, yield* savedPolicy())
--      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources)
+-      const policy = ManagedPolicy.toolPolicy(statements, input, options)
+-      if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
+-      const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
+-      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
+-      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
 -      const event = yield* hooks.trigger("permission", "evaluate", {
 -        sessionID: input.sessionID,
 -        agent: input.agent,
@@ -367,15 +350,25 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -        effect,
 -      })
 -      const unattended = yield* Unattended
+-      if (event.effect !== "deny" && policy?.effect === "ask") {
+-        if (unattended === undefined)
+-          return { effect: "ask" as const, message: event.message, policy: effective, required: true }
+-        return {
+-          effect: "deny" as const,
+-          message: `Permission ${input.action} needs approval, and nobody is present to give it`,
+-          policy: effective,
+-        }
+-      }
+-      const save = saveDenied ? undefined : input.save
 -      if (event.effect !== "ask" || unattended === undefined)
--        return { effect: event.effect, message: event.message, policy: effective }
+-        return { effect: event.effect, message: event.message, policy: effective, save }
 -      // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
 -      // rather than inheriting the pre-hook `allow` from `effective`.
 -      const settled =
 -        effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
 -      if (
 -        (effect === "ask" || input.resources.length > 0) &&
--        PermissionPolicy.evaluateAll(settled, input.action, input.resources) === "allow"
+-        PermissionPolicy.evaluateAll(settled, input.action, input.resources, options) === "allow"
 -      )
 -        return { effect: "allow" as const, policy: effective }
 -      return {
@@ -383,9 +376,14 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -        message: `Permission ${input.action} needs approval, and nobody is present to give it`,
 -        policy: effective,
 -      }
-+    const { evaluate: evaluateInput, request, create } = yield* createPermissionRuntime({
-+      pending, configured, savedPolicy, row, bus, sessions, hooks,
-+      cleanMetadata: withoutUndefined,
++    const { evaluate: evaluateInput, create, request } = yield* createPermissionRuntime({
++      pending, configured, savedPolicy, row, bus, sessions, hooks, cleanMetadata: withoutUndefined,
++      options,
++      managed: (input) => Effect.map(config.entries(), (entries) => {
++        const statements = ManagedPolicy.statements(entries)
++        return { tool: ManagedPolicy.toolPolicy(statements, input, options), saveDenied: ManagedPolicy.saveDenied(statements, input, options) }
++      }),
++      duplicate: (requestID) => new AlreadyExistsError({ requestID }),
 +      unattended: Unattended,
 +      events: Permission.Event,
 +      makeID: () => ID.create(),
@@ -407,16 +405,21 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -        reason: result.message,
 -      })
 -
--    function request(input: AssertInput, message?: string): Request {
+-    function request(
+-      input: AssertInput,
+-      result: { readonly message?: string; readonly required?: boolean; readonly save?: readonly string[] },
+-    ): Request {
+-      const base = input.metadata && withoutUndefined(input.metadata)
+-      const metadata = result.required ? { ...base, required: true } : base
 -      return {
 -        id: input.id ?? ID.create(),
 -        sessionID: input.sessionID,
 -        action: input.action,
 -        resources: input.resources,
--        save: input.save,
--        metadata: input.metadata && withoutUndefined(input.metadata),
+-        save: result.save,
+-        metadata,
 -        source: row(input.source),
--        message,
+-        message: result.message,
 -      }
 -    }
 -
@@ -429,8 +432,7 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -            yield* Deferred.fail(deferred, new DeclinedError())
 -            return item
 -          }
--          if (pending.has(request.id))
--            return yield* Effect.die(new Error(`Duplicate pending permission ID: ${request.id}`))
+-          if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
 -          pending.set(request.id, item)
 -          yield* bus
 -            .publish(Permission.Event.Asked, request)
@@ -440,7 +442,7 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 -      )
 -
      const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {
-@@ -417,3 +353,10 @@ function withoutUndefined(record: Record<string, unknown>): Record<string, unkno
+@@ -489,3 +412,10 @@ function withoutUndefined(record: Record<string, unknown>): Record<string, unkno
  
 -export const node = makeLocationNode({
 +import { permissionNode, createPermissionRuntime, InvalidPolicyError, type PolicyError } from "./personalize/permission-runtime.js"
@@ -453,10 +455,10 @@ index 8d28fe5e92741a3196a2ce471501e80737d84604..4b109cb86e80bdbd20ec1d17bbf96257
 +export const node = permissionNode(makeLocationNode, {
    service: Service,
 diff --git a/packages/core/src/tool/mcp.ts b/packages/core/src/tool/mcp.ts
-index cd181b686e5fe2e46f51d91fe6ef83ac7b8ed009..b7d5a45f0f15f334814c5864cd5dad234fd18e16 100644
+index bde554e411bc3e432dfd7da97c7f852c9c8c9002..bf147732a8ee9b67d46a0395034d0a06f26172e6 100644
 --- a/packages/core/src/tool/mcp.ts
 +++ b/packages/core/src/tool/mcp.ts
-@@ -64,7 +64,7 @@ export const layer = Layer.effect(
+@@ -73,7 +73,7 @@ export const layer = Layer.effect(
                        action: name(tool.server, tool.name),
                        resources: ["*"],
                        save: ["*"],
@@ -543,7 +545,7 @@ index 520acb5395d3e47225d218fd3462528cab528631..c6b282c4fb405d77d10878181a3d4a30
                const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                  ripgrep.grep({
 diff --git a/packages/core/src/tool/plugin/mcp-resource.ts b/packages/core/src/tool/plugin/mcp-resource.ts
-index 9cf20e4a1f1201d33a816c8c7913e605d5f332be..3171e04014e6585abf5d2fb8653b8bd735aac771 100644
+index 2859d33e796cd195c24b8c4c145e81213b49cb44..c551b1c7fba814b66529636743cd3f481a68086c 100644
 --- a/packages/core/src/tool/plugin/mcp-resource.ts
 +++ b/packages/core/src/tool/plugin/mcp-resource.ts
 @@ -38,7 +38,7 @@ export const Plugin = {
@@ -617,10 +619,10 @@ index 963b691b2d50a015cb358878678695e7d2e6117e..c50561a6444dc426f21481b2a4008a41
                yield* Effect.forEach(
                  prepared,
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index c69ca2ab6e29eca181798ab6b0b8aa8ea99a733f..9dc4db1be4267f9ee727f6ff164c9d072f6989f5 100644
+index 195011e929c6f58624bc6598528e04179bf62b3b..59f501633f7c5a52fdaf15b273b16792de1143bd 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
-@@ -20,6 +20,7 @@ import { SessionMessage } from "../../session/message.js"
+@@ -24,6 +24,7 @@ import { SessionMessage } from "../../session/message.js"
  import { SessionSchema } from "../../session/schema.js"
  import { Shell } from "../../shell.js"
  import { ShellPermissions } from "../../shell/permissions.js"
@@ -628,7 +630,7 @@ index c69ca2ab6e29eca181798ab6b0b8aa8ea99a733f..9dc4db1be4267f9ee727f6ff164c9d07
  import { ShellSelect } from "../../shell/select.js"
  import { ShellResult } from "../../shell/result.js"
  import { toolFailure } from "../runtime.js"
-@@ -344,11 +345,7 @@ export const Plugin = {
+@@ -381,11 +382,7 @@ export const Plugin = {
            return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
          }),
        })
@@ -854,7 +856,7 @@ index 0000000000000000000000000000000000000000..807be253e172678c4bf964f341a9b81f
 +})
 +}
 diff --git a/packages/protocol/src/groups/permission.ts b/packages/protocol/src/groups/permission.ts
-index 16b96db34f749c33aaac4d794c10a7da4d46b4f6..d66601478ebea58dda868af5d401a60bec84719a 100644
+index d35906d90fc1df7eb8b07fbd990b0655c10d8c95..6ae9673deb624f300437bf2c0ef5a029f3c87278 100644
 --- a/packages/protocol/src/groups/permission.ts
 +++ b/packages/protocol/src/groups/permission.ts
 @@ -8,6 +8,7 @@ import { Context, Schema } from "effect"
@@ -907,7 +909,7 @@ index 41887ed9ea640cacba355eabda2d54561747afbc..6ad7c50fdf6c403abdd1b1dd288b9fd1
  const Asked = ephemeral({ type: "permission.asked", schema: Request.fields })
  const Replied = ephemeral({
 diff --git a/packages/server/src/handlers/permission.ts b/packages/server/src/handlers/permission.ts
-index 68d0543a4c158270200ae200ddede57bd07ba894..157b1c11dfbe10b26b53fd4c173ae71495ec0e0f 100644
+index 15ea4ae3b6e957c44b6d4057ac64b18de57e0281..8c63d8dbdbf75393d94aa9eed2360f694f09e837 100644
 --- a/packages/server/src/handlers/permission.ts
 +++ b/packages/server/src/handlers/permission.ts
 @@ -6,7 +6,7 @@ import { Session } from "@opencode/core/session"
@@ -919,7 +921,7 @@ index 68d0543a4c158270200ae200ddede57bd07ba894..157b1c11dfbe10b26b53fd4c173ae714
  import { locationErrors, response, sessionInfo } from "../location"
  import { missingSession } from "./session-error"
  
-@@ -79,7 +79,13 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission",
+@@ -89,7 +89,13 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission",
            const owned = yield* requireOwnedRequest(ctx.params.sessionID, ctx.params.requestID)
            yield* owned.permission
              .reply({ requestID: ctx.params.requestID, reply: ctx.payload.decision, message: ctx.payload.message })
@@ -1466,7 +1468,7 @@ index 3618f19e0f852e3f649118485bb8ab460650ae05..9c72f01e2686a3b3e2d08f892573b965
  }
  
 diff --git a/packages/core/src/bus.ts b/packages/core/src/bus.ts
-index a161dd28085f770d808ccc8a9e0ed6a5798f1324..da29058e81e648a68f915fd54de61b1d115a8a5d 100644
+index 68ecc44f8efc200d1ca93163d8dcc9fb152def4c..ac6da7ec01ffac6a68074af7666035792722a274 100644
 --- a/packages/core/src/bus.ts
 +++ b/packages/core/src/bus.ts
 @@ -16,6 +16,10 @@ import { SessionEvent } from "@opencode/schema/session-event"
@@ -1480,7 +1482,7 @@ index a161dd28085f770d808ccc8a9e0ed6a5798f1324..da29058e81e648a68f915fd54de61b1d
  
  export type Subscriber<D extends Event.Definition = Event.Definition> = (event: Event.Payload<D>) => Effect.Effect<void>
  export type Unsubscribe = Effect.Effect<void>
-@@ -448,6 +452,7 @@ export function configured(options?: Options) {
+@@ -449,6 +453,7 @@ export function configured(options?: Options) {
                    )
                    .pipe(Effect.catchIf(isSqlError, Effect.die))
                  if (committed) {
@@ -1488,7 +1490,7 @@ index a161dd28085f770d808ccc8a9e0ed6a5798f1324..da29058e81e648a68f915fd54de61b1d
                    committed.route()
                    yield* Effect.forEach(
                      pubsub.durable.get(committed.aggregateID) ?? [],
-@@ -910,6 +915,10 @@ export function configured(options?: Options) {
+@@ -917,6 +922,10 @@ export function configured(options?: Options) {
  
          return Service.of({
            publish,
@@ -1750,10 +1752,10 @@ index c6821682ea6b15345734b0b907b5cc526720ec1f..5cc49979590027396e13a6148e1b3180
            agent: invocation.agent,
            source: { type: "tool", messageID: invocation.messageID, id: invocation.id },
 diff --git a/packages/core/test/machine-path.test.ts b/packages/core/test/machine-path.test.ts
-index 3516e33854c26bd257d54b6c32f768a115835bc9..3e7000b483f4a81fe2af94cbddf6d37f1c512cf1 100644
+index 50bf142649894796b4f541d44a36babf145750ec..fc0b991c15ce8d9318bf7f94eee913829f766d8b 100644
 --- a/packages/core/test/machine-path.test.ts
 +++ b/packages/core/test/machine-path.test.ts
-@@ -163,6 +163,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
+@@ -165,6 +165,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
          : [
              Permission.node.replace(
                permissionLayer({
@@ -1761,7 +1763,7 @@ index 3516e33854c26bd257d54b6c32f768a115835bc9..3e7000b483f4a81fe2af94cbddf6d37f
                  assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
                }),
              ),
-@@ -197,65 +198,68 @@ const slash = (value: string) => value.replaceAll("\\", "/")
+@@ -199,65 +200,68 @@ const slash = (value: string) => value.replaceAll("\\", "/")
  const on = testEffect(Layer.succeed(Flag.Overrides, "machines"))
  const off = testEffect(Layer.succeed(Flag.Overrides, "-machines"))
  
@@ -1871,7 +1873,7 @@ index 3516e33854c26bd257d54b6c32f768a115835bc9..3e7000b483f4a81fe2af94cbddf6d37f
      }).pipe(Effect.provide(graph(fixture(tmp.path), true))),
    ),
  )
-@@ -1317,7 +1321,10 @@ on.effect("locks a typed path and a resolved target to one file through a symlin
+@@ -1319,7 +1323,10 @@ on.effect("locks a typed path and a resolved target to one file through a symlin
      return Effect.gen(function* () {
        yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "real")))
        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "real", "a"), "one"))
@@ -1884,10 +1886,10 @@ index 3516e33854c26bd257d54b6c32f768a115835bc9..3e7000b483f4a81fe2af94cbddf6d37f
        const fileMutation = yield* FileMutation.Service
        // The resolved target keeps the symlinked text; the typed path names the real directory.
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index de39c5b93d4460457b930379fb25195b229c9dfe..a7cadae92c97530f1c97715b7d8fb021c163c84d 100644
+index ac9c65bc8feba37bbb3c97dd14d268a0064fca14..abb6d5ccaa0ac0342e609e5cb3949405def75410 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -65,6 +65,13 @@ let denyAction: string | undefined
+@@ -84,6 +84,13 @@ let denyAction: string | undefined
  let afterPermission = (_input: Permission.AssertInput): Effect.Effect<void> => Effect.void
  
  const permission = permissionLayer({
@@ -1901,7 +1903,7 @@ index de39c5b93d4460457b930379fb25195b229c9dfe..a7cadae92c97530f1c97715b7d8fb021
    assert: (input) =>
      Effect.sync(() => assertions.push(input)).pipe(
        Effect.andThen(Effect.suspend(() => afterPermission(input))),
-@@ -375,572 +382,9 @@ const runPermissionCommand = (
+@@ -465,572 +472,9 @@ const runPermissionCommand = (
      return { exit, requests }
    }).pipe(Effect.scoped, Effect.timeout(Duration.seconds(15)))
  
@@ -2477,7 +2479,7 @@ index de39c5b93d4460457b930379fb25195b229c9dfe..a7cadae92c97530f1c97715b7d8fb021
  
  describe("ShellTool", () => {
    it.live(
-@@ -1407,9 +851,9 @@ describe("ShellTool", () => {
+@@ -1989,9 +1433,9 @@ describe("ShellTool", () => {
                status: "error",
                error: { message: expect.stringContaining("Permission denied: shell") },
              })
@@ -2490,10 +2492,10 @@ index de39c5b93d4460457b930379fb25195b229c9dfe..a7cadae92c97530f1c97715b7d8fb021
              expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, "marker")).exists())).toBe(false)
            }).pipe(
 diff --git a/packages/core/test/mcp/tool.test.ts b/packages/core/test/mcp/tool.test.ts
-index 7f4ad38f7a2826cf4b40cd425afc63f52deea961..068aeea817f4b399f76ae52e4fda40b6696bb133 100644
+index 59284c827497b00106d65f36f448de5332df6bb6..064e5e542ac5c2e62c1b1efa54964ccb5baa8c7f 100644
 --- a/packages/core/test/mcp/tool.test.ts
 +++ b/packages/core/test/mcp/tool.test.ts
-@@ -136,7 +136,7 @@ describe("MCP tools", () => {
+@@ -162,7 +162,7 @@ describe("MCP tools", () => {
        expect(asked[0]).toMatchObject({
          action: "fixture_echo",
          resources: ["*"],
@@ -2502,7 +2504,7 @@ index 7f4ad38f7a2826cf4b40cd425afc63f52deea961..068aeea817f4b399f76ae52e4fda40b6
          sessionID: SESSION,
        })
        expect(server.seen.calls).toEqual([])
-@@ -212,7 +212,10 @@ describe("MCP tools", () => {
+@@ -238,7 +238,10 @@ describe("MCP tools", () => {
          text("hello"),
          { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
        ])
@@ -2515,10 +2517,10 @@ index 7f4ad38f7a2826cf4b40cd425afc63f52deea961..068aeea817f4b399f76ae52e4fda40b6
          'return await tools.opencode.read_mcp_resource({ server: "missing", uri: "docs://readme" })',
        )
 diff --git a/packages/core/test/automation.test.ts b/packages/core/test/automation.test.ts
-index e27b69c7d74391778d3ad38782a2a962da28e1b9..b0656b4d7cf227e413b151f48466de3d17042947 100644
+index b1089a375e69213a087430c156355a835b361554..e2b8f220987655e74d6a87676a445ad01b4b5764 100644
 --- a/packages/core/test/automation.test.ts
 +++ b/packages/core/test/automation.test.ts
-@@ -195,6 +195,7 @@ const locations = makeGlobalNode({
+@@ -204,6 +204,7 @@ const locations = makeGlobalNode({
      Effect.gen(function* () {
        const app = yield* App.Service
        const bus = yield* Bus.Service
@@ -2526,7 +2528,7 @@ index e27b69c7d74391778d3ad38782a2a962da28e1b9..b0656b4d7cf227e413b151f48466de3d
        const store = yield* SessionStore.Service
        const saved = yield* PermissionSaved.Service
        const projects = yield* Project.Service
-@@ -238,6 +239,7 @@ const locations = makeGlobalNode({
+@@ -247,6 +248,7 @@ const locations = makeGlobalNode({
                      replacements: [
                        App.node.replace(Layer.succeed(App.Service, app)),
                        Bus.node.replace(Layer.succeed(Bus.Service, bus)),
@@ -2534,21 +2536,21 @@ index e27b69c7d74391778d3ad38782a2a962da28e1b9..b0656b4d7cf227e413b151f48466de3d
                        Config.node.replace(
                          ref.directory === enabledDirectory || ref.directory === missingDirectory
                            ? enabled
-@@ -263,7 +265,7 @@ const locations = makeGlobalNode({
+@@ -282,7 +284,7 @@ const locations = makeGlobalNode({
        )
      }),
    ),
 -  deps: [App.node, Bus.node, SessionStore.node, PermissionSaved.node, Project.node],
 +  deps: [App.node, Bus.node, Database.node, SessionStore.node, PermissionSaved.node, Project.node],
  })
- const it = testEffect(
-   AppNodeBuilder.build(
+ const automationLayer = AppNodeBuilder.build(
+   LayerNode.group([
 diff --git a/packages/core/test/shell-restart.test.ts b/packages/core/test/shell-restart.test.ts
-index edc22f48ba233a66244ddcb1a48a14c19c4b9a0f..99f68ebfb68cb5d23b5b690eb2e71bdcfa4c4c6d 100644
+index 5e0e0c42cbc8ec0f8a25279ccda0313536746e02..46a0797ff850afbd23a371f4eedf5ec74069c729 100644
 --- a/packages/core/test/shell-restart.test.ts
 +++ b/packages/core/test/shell-restart.test.ts
-@@ -89,7 +89,7 @@ const world = Effect.gen(function* () {
-           LayerNodePlatform.llmClient.replace(Layer.succeedContext(Context.pick(LLMClient.Service)(llm))),
+@@ -96,7 +96,7 @@ const world = Effect.gen(function* () {
+           LayerNodePlatform.aiClient.replace(Layer.succeedContext(Context.pick(AI.Service)(llm))),
            PersistentPty.node.replace(PersistentPty.configured(daemon.options)),
            Environment.node.replace(recordingEnvironmentLayer(spawns)),
 -          Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
@@ -2557,10 +2559,10 @@ index edc22f48ba233a66244ddcb1a48a14c19c4b9a0f..99f68ebfb68cb5d23b5b690eb2e71bdc
            offlineModels,
            model,
 diff --git a/packages/core/test/session-cwd.test.ts b/packages/core/test/session-cwd.test.ts
-index 865f522ada8a8b9dae3a805f5248f1a443199acd..9665fe12d57810c17531e55f370ec03c8838d5c2 100644
+index 082d80ac959824c7140436c23c100fc3e367aee2..a77d285bb7f742dd756d92573149b237781aa78e 100644
 --- a/packages/core/test/session-cwd.test.ts
 +++ b/packages/core/test/session-cwd.test.ts
-@@ -275,6 +275,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
+@@ -277,6 +277,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
              Permission.node.replace(
                permissionLayer({
                  assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
@@ -2634,10 +2636,10 @@ index e09ef9bb286bb9db445daf42c86d8b12af92cf5e..b765aa335a280208e35021d449fa25ef
      acp
        .waitForMessage(
 diff --git a/packages/core/test/subagent-idle-e2e.test.ts b/packages/core/test/subagent-idle-e2e.test.ts
-index ee73226c7fd7c749f397ef8cb2fb466631eacc55..e30c39a4ad023b109fbb305980a3ba65a82c62c3 100644
+index 6541baba45d052ee8026579e00d5c2d34da0a3e8..f62c5bb9e0c1148434bbd8b33cd0c995e1dbc05a 100644
 --- a/packages/core/test/subagent-idle-e2e.test.ts
 +++ b/packages/core/test/subagent-idle-e2e.test.ts
-@@ -58,6 +58,22 @@ const pluginSupervisor = makeLocationNode({
+@@ -59,6 +59,22 @@ const pluginSupervisor = makeLocationNode({
    layer: Layer.effectDiscard(
      Effect.gen(function* () {
        const hooks = yield* PluginHooks.Service
@@ -2661,10 +2663,10 @@ index ee73226c7fd7c749f397ef8cb2fb466631eacc55..e30c39a4ad023b109fbb305980a3ba65
        yield* registerToolPlugin(ShellTool.Plugin)
      }),
 diff --git a/packages/sdk/test/embedded.test.ts b/packages/sdk/test/embedded.test.ts
-index 99d9663bb170360a19914beeaae4e40b316bf42e..36cd6b56469dde6309f6a8a64419c0f2c4513c3f 100644
+index e59be099da56be4ee834ab86c07326e9bd1a129f..1d518c6ff3acf81a6bf673d10e09dd5e19a01ee6 100644
 --- a/packages/sdk/test/embedded.test.ts
 +++ b/packages/sdk/test/embedded.test.ts
-@@ -665,6 +665,18 @@ it.live(
+@@ -670,6 +670,18 @@ it.live(
          expect(calls).toEqual([])
  
          yield* opencode.sessions.prompt({ sessionID: session.id, text: "Run echo" })
@@ -2684,7 +2686,7 @@ index 99d9663bb170360a19914beeaae4e40b316bf42e..36cd6b56469dde6309f6a8a64419c0f2
          // starts provisioning and blocks inside the tool call until the provider is ready.
          yield* Deferred.await(createStarted).pipe(
 diff --git a/packages/core/test/automation-shell.test.ts b/packages/core/test/automation-shell.test.ts
-index d6acd8d4e3fa509ae1366e1d7ef167021975b242..d16a4012a6788192c9d3ebf6b3601f7509344d66 100644
+index d5d0cb9e290d4e922470e5c09abbd5fb85afd678..e90ffed7edab3e8c479c2eb18e3b174ffdcdbe03 100644
 --- a/packages/core/test/automation-shell.test.ts
 +++ b/packages/core/test/automation-shell.test.ts
 @@ -14,6 +14,7 @@ import { SessionEvent } from "@opencode/core/session/event"
@@ -2695,7 +2697,7 @@ index d6acd8d4e3fa509ae1366e1d7ef167021975b242..d16a4012a6788192c9d3ebf6b3601f75
  import { AbsolutePath } from "@opencode/schema/schema"
  import { Tool } from "@opencode/schema/tool"
  import { Workspace } from "@opencode/core/workspace"
-@@ -316,6 +317,26 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
+@@ -348,6 +349,26 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
      }).pipe(instances.provide(session))
      // An unexpected extra request would keep creation waiting for approval.
      const created = yield* Fiber.join(creating).pipe(Effect.timeout("10 seconds"))
@@ -2723,10 +2725,10 @@ index d6acd8d4e3fa509ae1366e1d7ef167021975b242..d16a4012a6788192c9d3ebf6b3601f75
      const database = yield* Database.Service
      yield* database.db
 diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
-index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..7202b22fe47f0f579e4abda2d63401f685e70799 100644
+index e57dad1a7717b36aaff2b3515c02e867700bcf06..c46c3d08db59c3940994bfdb1e864a895126f602 100644
 --- a/packages/core/test/session-runner.test.ts
 +++ b/packages/core/test/session-runner.test.ts
-@@ -1006,108 +1006,6 @@ const prepareTitleGeneration = Effect.gen(function* () {
+@@ -1032,108 +1032,6 @@ const prepareTitleGeneration = Effect.gen(function* () {
  
 -const watchRename = Effect.fnUntraced(function* (sessionID: Session.ID) {
 -  const bus = yield* Bus.Service
@@ -2838,11 +2840,11 @@ index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..7202b22fe47f0f579e4abda2d63401f6
 -  })
 +  titleRunnerScenarios({ scenario, prepareTitleGeneration, sessionID, invalidRequest, providerRejected })
  
-@@ -2721,2 +2619,3 @@ describe("SessionRunnerLLM", () => {
+@@ -2759,2 +2657,3 @@ describe("SessionRunnerLLM", () => {
    scenario("moves the epoch at compaction and narrates later changes", function* (s) {
 +    yield* s.llm.push(TestLLM.text("Answered first", "epoch-first"))
      yield* s.runPrompt("First")
-@@ -3817,5 +3716,6 @@ describe("SessionRunnerLLM", () => {
+@@ -3862,5 +3761,6 @@ describe("SessionRunnerLLM", () => {
      expect(userTexts(s.requests[0]).at(-1)).toContain("## Objective")
 -    expect(userTexts(s.requests[1])).toHaveLength(1)
 +    expect(userTexts(s.requests[1])).toHaveLength(2)
@@ -2852,10 +2854,10 @@ index fde59f7f65a2cb1aa09c8a4a31ba8b9de336bf05..7202b22fe47f0f579e4abda2d63401f6
 +    expect(userTexts(s.requests[1])[1]).toBe("Recent exact request ".repeat(180))
  
 diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
-index 6200f7a482dbdac9641575961ea61468e8547795..ab7706d9d7630d881d90ea72062d3ad8784ebb4c 100644
+index e2e534805730cc4c469e3982ae3b982493bade14..90c9753d57e79dfe9ec9b5f73acc53cf485f35f8 100644
 --- a/packages/client/src/solid/data.ts
 +++ b/packages/client/src/solid/data.ts
-@@ -2284,21 +2284,46 @@ export function createData(config: CreateDataInput) {
+@@ -2305,21 +2305,46 @@ export function createData(config: CreateDataInput) {
          sync(sessionID: string) {
            return sync.run(`session.permission:${sessionID}`, async () => {
              const started = deletionEpoch
@@ -2993,10 +2995,10 @@ index 5c9553d47d03f6f53d95b160becbda7c4c36ad62..e2380f7b88080be9d2aaa6cd9dcf6d73
 +  }
 +})
 diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
-index e9f18f5ce6a3c12da1f1a12b1669e01d46b9fe57..7147790fa3a0eae7f2c05192a1b70bcc49044dab 100644
+index 294176bd7cda7f31b12348a277b680bd2093d39d..c0856101a87e62f803ba3be4a0cccb46194afe4e 100644
 --- a/packages/core/src/session/runner/llm.ts
 +++ b/packages/core/src/session/runner/llm.ts
-@@ -19,6 +19,7 @@ import { SessionInbox } from "../inbox.js"
+@@ -20,6 +20,7 @@ import { SessionInbox } from "../inbox.js"
  import { SessionBackground } from "../background.js"
  import { Job } from "../../job.js"
  import { SessionHistory } from "../history.js"
@@ -3004,7 +3006,7 @@ index e9f18f5ce6a3c12da1f1a12b1669e01d46b9fe57..7147790fa3a0eae7f2c05192a1b70bcc
  import { SessionModelRequest } from "../model-request.js"
  import { SessionModelTransport } from "../model-transport.js"
  import { SessionMessage } from "../message.js"
-@@ -266,7 +267,7 @@ const layer = Layer.effect(
+@@ -280,7 +281,7 @@ const layer = Layer.effect(
            model: loaded.model,
            tools: loaded.tools,
            initial: loaded.initial,
