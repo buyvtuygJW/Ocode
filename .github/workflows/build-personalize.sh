@@ -347,13 +347,15 @@ run_opencode_build() {
     windows-x64 windows-x64-baseline \
     linux-x64 linux-x64-baseline linux-arm64 \
     darwin-x64 darwin-x64-baseline darwin-arm64; do
-    if [ ! -d "$pkg/dist/$prefix-$d" ]; then
+    local file=ocode
+    [[ $d != windows-* ]] || file=ocode.exe
+    if [ ! -s "$pkg/dist/$prefix-$d/bin/$file" ]; then
       echo "missing build output: $prefix-$d"
       return 1
     fi
   done
   local bin
-  bin="$(find "$pkg/dist/$prefix-linux-x64" -type f -name opencode \
+  bin="$(find "$pkg/dist/$prefix-linux-x64" -type f -name ocode \
          -perm -u+x 2>/dev/null | head -1 || true)"
   if [ -z "$bin" ]; then
     echo "ERROR: could not locate the linux-x64 opencode binary to verify"
@@ -361,8 +363,8 @@ run_opencode_build() {
   fi
   local reported
   reported="$("$bin" --version 2>&1 | tr -d '\r' || true)"
-  if ! printf '%s' "$reported" | grep -qF "$OPENCODE_VERSION"; then
-    echo "ERROR: binary reports '$reported', expected it to contain $OPENCODE_VERSION"
+  if [[ "$reported" != "ocode v$OPENCODE_VERSION" ]]; then
+    echo "ERROR: binary reports '$reported', expected 'ocode v$OPENCODE_VERSION'"
     echo "A 0.0.0 build is locked out of the free tier -- refusing to release it."
     return 1
   fi

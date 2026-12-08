@@ -7,14 +7,14 @@ const { monthAgo, artifactPlan, releasePlan, completeRelease, cleanupArtifacts,
 
 const NOW = new Date('2026-11-01T03:00:00Z');
 const SHA = 'a'.repeat(40);
-const CURRENT = `patched-opencode-${SHA.slice(0, 12)}`;
+const CURRENT = `ocode-${SHA.slice(0, 12)}`;
 const old = '2026-08-01T00:00:00Z';
 const context = { repo: { owner: 'test-owner', repo: 'test-repo' }, runId: 999 };
 const core = { info() {}, warning() {} };
 const asset = (name) => ({ name, state: 'uploaded', size: 100 });
-function release(id, date = old, tag = `patched-opencode-${String(id).padStart(12, '0')}`) {
+function release(id, date = old, tag = `ocode-${String(id).padStart(12, '0')}`) {
   return { id, tag_name: tag, published_at: date, draft: false, prerelease: false,
-    body: '# Patched OpenCode Build', assets: REQUIRED_ASSETS.map(asset) };
+    body: '# ocode Build', assets: REQUIRED_ASSETS.map(asset) };
 }
 function artifact(id, runId, date = old, label = 'latest') {
   return { id, name: `oc-${label}-${runId}-1`, created_at: date,
@@ -95,6 +95,9 @@ test('artifact API checks release + sync job steps; fallback and cleanup-only ru
 });
 
 test('complete releases require every uploaded platform archive and checksums', () => {
+  const legacy = { ...release(1), tag_name: 'patched-opencode-0123456789ab', body: '# Patched OpenCode Build' };
+  assert.equal(completeRelease(legacy), false);
+  assert.equal(completeRelease({ ...legacy, assets: REQUIRED_ASSETS.map(n => asset(n.replace(/^ocode-/, 'opencode-'))) }), true);
   assert.equal(completeRelease(release(1)), true);
   for (const patch of [{ draft: true }, { prerelease: true }, { tag_name: 'manual-release' },
     { body: 'manual' }, { assets: [] }, { assets: REQUIRED_ASSETS.map((name) => ({ name, state: 'new', size: 0 })) }]) {

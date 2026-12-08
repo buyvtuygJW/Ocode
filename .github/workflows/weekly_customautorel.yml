@@ -1,4 +1,4 @@
-name: Patched OpenCode WeeklyAuto Build
+name: ocode WeeklyAuto Build
 
 on:
   push:
@@ -192,7 +192,7 @@ jobs:
           set -euo pipefail
 
           # Old upstream layout vs post-rename layout (packages/opencode -> packages/cli,
-          # dist subdirs opencode-<plat> -> cli-<plat>). Release ASSET names stay the same.
+          # dist subdirs opencode-<plat> -> cli-<plat>). ocode is the public asset name.
           DIST="opencode-src/packages/opencode/dist"
           PREFIX="opencode"
           if [ ! -d "$DIST" ]; then
@@ -219,16 +219,16 @@ jobs:
             tar -czf "$OUT/$name.tar.gz" -C "$src/bin" .
           }
 
-          package_zip "$DIST/$PREFIX-windows-x64" "opencode-windows-x64-custom"
-          package_zip "$DIST/$PREFIX-windows-x64-baseline" "opencode-windows-x64-baseline-custom"
+          package_zip "$DIST/$PREFIX-windows-x64" "ocode-windows-x64-custom"
+          package_zip "$DIST/$PREFIX-windows-x64-baseline" "ocode-windows-x64-baseline-custom"
 
-          package_tar "$DIST/$PREFIX-linux-x64" "opencode-linux-x64-custom"
-          package_tar "$DIST/$PREFIX-linux-x64-baseline" "opencode-linux-x64-baseline-custom"
-          package_tar "$DIST/$PREFIX-linux-arm64" "opencode-linux-arm64-custom"
+          package_tar "$DIST/$PREFIX-linux-x64" "ocode-linux-x64-custom"
+          package_tar "$DIST/$PREFIX-linux-x64-baseline" "ocode-linux-x64-baseline-custom"
+          package_tar "$DIST/$PREFIX-linux-arm64" "ocode-linux-arm64-custom"
 
-          package_zip "$DIST/$PREFIX-darwin-x64" "opencode-darwin-x64-custom"
-          package_zip "$DIST/$PREFIX-darwin-x64-baseline" "opencode-darwin-x64-baseline-custom"
-          package_zip "$DIST/$PREFIX-darwin-arm64" "opencode-darwin-arm64-custom"
+          package_zip "$DIST/$PREFIX-darwin-x64" "ocode-darwin-x64-custom"
+          package_zip "$DIST/$PREFIX-darwin-x64-baseline" "ocode-darwin-x64-baseline-custom"
+          package_zip "$DIST/$PREFIX-darwin-arm64" "ocode-darwin-arm64-custom"
 
           # Optional science-skills pack (best-effort; only for a 'latest' release; NEVER fails the build).
           # Skills are too many to compile into the binary, so they ship as a downloadable asset.
@@ -258,12 +258,12 @@ jobs:
 
           BUILT_SHA="${{ steps.build.outputs.built_sha }}"
           SHORT_SHA="${BUILT_SHA:0:12}"
-          TAG="patched-opencode-${SHORT_SHA}"
+          TAG="ocode-${SHORT_SHA}"
           WARN_SUFFIX=""
           if [ "${{ steps.build.outputs.transparency }}" != "on" ] || [ "${{ steps.build.outputs.science }}" != "on" ] || [ "${{ steps.build.outputs.rsi }}" != "on" ]; then
             WARN_SUFFIX=" -- !! OPTIONAL PATCH(ES) SKIPPED !!"
           fi
-          TITLE="Patched OpenCode ${SHORT_SHA}${WARN_SUFFIX}"
+          TITLE="ocode ${SHORT_SHA}${WARN_SUFFIX}"
 
           echo "Creating/updating release:"
           echo "  tag=$TAG"
@@ -305,7 +305,7 @@ jobs:
           fi
 
           cat >> "$NOTES_FILE" <<EOF
-          # Patched OpenCode Build
+          # ocode Build
 
           Upstream commit:
 
@@ -407,7 +407,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: oc-${{ steps.build.outputs.built_label }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ocode-${{ steps.build.outputs.built_label }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             out/*.zip
             out/*.tar.gz
@@ -481,7 +481,12 @@ jobs:
           cp -R ../.github/scripts/. .github/scripts/
 
           # The synced tree starts with upstream's .gitignore.
-          grep -Fxq '/opencode.exe' .gitignore || printf '\n/opencode.exe\n' >> .gitignore
+          for rule in '/opencode.exe' '/ocode.exe'; do
+            if ! grep -Fxq "$rule" .gitignore; then
+              if [[ -s .gitignore && -n "$(tail -c 1 .gitignore)" ]]; then printf '\n' >> .gitignore; fi
+              printf '%s\n' "$rule" >> .gitignore
+            fi
+          done
 
           if [ ! -s "$SELF" ]; then
             echo "ERROR: $SELF missing from automation checkout; refusing to push"

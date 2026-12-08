@@ -1,12 +1,13 @@
 diff --git a/.personalize/R.json b/.personalize/R.json
 new file mode 100644
-index 0000000..641cdee
+index 0000000000000000000000000000000000000000..08e8266178a2ff9504b442a0eb4f8df71d0c1a10
 --- /dev/null
 +++ b/.personalize/R.json
-@@ -0,0 +1,5 @@
+@@ -0,0 +1,6 @@
 +{
 +  "modules": [
-+    { "target": "packages/core/src/plugin/internal.ts", "factory": "packages/core/src/personalize/tools.ts", "exports": ["list", "requirements"] }
++    { "target": "packages/core/src/plugin/internal.ts", "factory": "packages/core/src/personalize/tools.ts", "exports": ["list", "requirements"] },
++    { "target": "packages/tui/src/component/prompt/autocomplete.tsx", "factory": "packages/tui/src/personalize/council-completion.tsx", "exports": ["Autocomplete"] }
 +  ]
 +}
 diff --git a/packages/core/src/personalize/tools.ts b/packages/core/src/personalize/tools.ts
@@ -42,10 +43,10 @@ index 000000000..33bca818e
 +}
 diff --git a/packages/core/src/plugin/personalize.ts b/packages/core/src/plugin/personalize.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa2a2e741d44dae0627daa75cb2d52479aad67d6
+index 0000000000000000000000000000000000000000..dc3cc06256181ca555131fa669126d0833f6e18b
 --- /dev/null
 +++ b/packages/core/src/plugin/personalize.ts
-@@ -0,0 +1,1022 @@
+@@ -0,0 +1,988 @@
 +export * as PersonalizePlugin from "./personalize.js"
 +
 +// ============================================================================
@@ -65,6 +66,7 @@ index 0000000000000000000000000000000000000000..fa2a2e741d44dae0627daa75cb2d5247
 +import type { SessionMessage } from "@opencode/schema/session-message"
 +import { Global } from "@opencode/util/global"
 +import { FSUtil } from "@opencode/util/fs-util"
++import { councilFields, councilModes, councilStrategies, strategyAliases } from "@opencode/util/personalize-council"
 +import { Cron, DateTime, Effect } from "effect"
 +import path from "path"
 +import { randomUUID } from "node:crypto"
@@ -315,34 +317,11 @@ index 0000000000000000000000000000000000000000..fa2a2e741d44dae0627daa75cb2d5247
 +const CHAIR_SYSTEM =
 +  "You are the chairman of an expert council. Judge and combine the members' answers rigorously and without bias."
 +
-+const STRATEGY_ALIASES: Record<string, string> = {
-+  council: "council",
-+  synth: "council",
-+  compare: "compare",
-+  sidebyside: "compare",
-+  debate: "debate",
-+  roundtable: "debate",
-+  moa: "moa",
-+  map: "moa",
-+  router: "router",
-+  route: "router",
-+  consensus: "consensus",
-+  vote: "consensus",
-+  arena: "arena",
-+}
-+
 +const COUNCIL_CATALOG = `Interaction modes:
-+- independent (default): each reviewer receives only the task and its own previous answer; no peer transcript or parent conversation. A fresh judge receives anonymized slots after all reviewers finish.
-+- collaborative: debate may exchange peer answers; consensus uses peer ballots. The default text chair retains the invoking session context.
++${Object.entries(councilModes).map(([name, detail]) => `- ${name}${name === "independent" ? " (default)" : ""}: ${detail}`).join("\n")}
 +
 +Result strategies (aliases):
-+- council (synth): reviewers -> judge synthesis.
-+- compare (sidebyside): show reviewer answers; no judge.
-+- debate (roundtable): 1-5 rounds -> judge; independent = private self-review, collaborative = peer rebuttals.
-+- moa (map): reviewers -> judge aggregation.
-+- router (route): text selector chooses ONE slot before it answers; no final judge/tester. Rejects judge_agent/judge_tools; judge selects the selector model.
-+- consensus (vote): reviewers score all answers; collaborative ONLY. Invalid/tied ballots get one whole-panel correction.
-+- arena: show answers for the user to choose; no judge.
++${councilStrategies.map(({ name, alias, detail }) => `- ${name}${alias ? ` (${alias})` : ""}: ${detail}`).join("\n")}
 +
 +Roles/capabilities:
 +- members is an ordered list of equal-tier slots; duplicate model IDs remain distinct reviewers.
@@ -763,29 +742,17 @@ index 0000000000000000000000000000000000000000..fa2a2e741d44dae0627daa75cb2d5247
 +          properties: {
 +            action: { type: "string", enum: ["run", "list_modes"], description: "run (default), or list_modes for the full mode/strategy/capability catalog without inference." },
 +            question: { type: "string", description: "The question to put to the council." },
-+            mode: { type: "string", enum: ["independent", "collaborative"], description: "independent (default): no parent history or peer answers; collaborative: peer debate/voting permitted." },
++            mode: { type: "string", enum: Object.keys(councilModes), description: "independent (default): no parent history or peer answers; collaborative: peer debate/voting permitted." },
 +            strategy: {
 +              type: "string",
-+              enum: Object.keys(STRATEGY_ALIASES),
++              enum: [...strategyAliases.keys()],
 +              description:
 +                "council (chairman synthesizes), compare (side by side), debate (members argue over " +
 +                "`rounds`, chairman resolves), moa (Mixture-of-Agents aggregate), router (chairman " +
 +                "picks best-suited member), consensus (members score each other; highest total wins), " +
 +                "arena (user picks). Aliases: synth, sidebyside, roundtable, map, route, vote.",
 +            },
-+            members: {
-+              type: "array",
-+              items: { type: "string" },
-+              description:
-+                'Inline override of the council members for this call: an array of "provider/model" strings. ' +
-+                "When omitted, members are read from council.json.",
-+            },
-+            rounds: { type: "number", description: "Debate rounds (debate strategy only, default 2)." },
-+            judge: { type: "string", description: "Separate judge provider/model (router: text selector only); defaults to the invoking session model. Repeated reviewer models remain distinct slots." },
-+            reviewer_agent: { type: "string", description: "Optional tool-enabled subagent profile for each reviewer; otherwise reviews are text-only." },
-+            reviewer_tools: { type: "array", items: { type: "string" }, description: "Required reviewer tools, default [read] when reviewer_agent is set; checked before any reviewer starts." },
-+            judge_agent: { type: "string", description: "Optional final judge/tester/executor profile for council/moa/debate; router rejects this. Without it the judge cannot execute tools." },
-+            judge_tools: { type: "array", items: { type: "string" }, description: "Tools required by the final agent, e.g. [shell] for executing tests; checked before reviewers start." },
++            ...councilFields,
 +          },
 +          additionalProperties: false,
 +        },
@@ -800,7 +767,7 @@ index 0000000000000000000000000000000000000000..fa2a2e741d44dae0627daa75cb2d5247
 +            const mode = input.mode ?? "independent"
 +            if (mode !== "independent" && mode !== "collaborative")
 +              return yield* new Tool.Error({ message: "Unknown council mode. Use independent or collaborative." })
-+            const strategy = STRATEGY_ALIASES[(input.strategy ?? "council").toLowerCase()]
++            const strategy = strategyAliases.get((input.strategy ?? "council").toLowerCase())
 +            if (!strategy) return yield* new Tool.Error({ message: "Unknown council strategy. Use action=list_modes for all choices." })
 +            if (mode === "independent" && strategy === "consensus")
 +              return yield* new Tool.Error({ message: "consensus exposes peer answers for voting and requires mode=collaborative; use council/moa for independent reviewers plus a separate judge." })
@@ -1064,16 +1031,16 @@ index 0000000000000000000000000000000000000000..fa2a2e741d44dae0627daa75cb2d5247
 +        })
 +      relay(PROMPT_DISTILL, "Distill this session into a reusable learned skill (RSI).", "distill")
 +      relay(PROMPT_SCHEDULE, "Manage executable session schedules.", "schedule")
-+      relay(PROMPT_COUNCIL, "Convene a multi-model council on a question.", "council")
++      relay(PROMPT_COUNCIL, "Convene a multi-model council. Tab for modes, strategies and options.", "council")
 +    })
 +  }),
 +})
 diff --git a/.personalize/legacy.test.mjs b/.personalize/legacy.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e5835c2dbf68825b13289d8dc6be4744b7d8af0
+index 0000000000000000000000000000000000000000..9cc870fd5b483ffcbe861ef56312104c1f8bb03a
 --- /dev/null
 +++ b/.personalize/legacy.test.mjs
-@@ -0,0 +1,1226 @@
+@@ -0,0 +1,1227 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 +import { writeFile as realWriteFile, readFile as realReadFile, mkdir } from "node:fs/promises"
@@ -1174,6 +1141,7 @@ index 0000000000000000000000000000000000000000..5e5835c2dbf68825b13289d8dc6be474
 +  "@opencode/schema/provider": { Provider: identity },
 +  "@opencode/util/global": { Global },
 +  "@opencode/util/fs-util": { FSUtil },
++  "@opencode/util/personalize-council": load("packages/util/src/personalize-council.ts", {}, ["councilFields", "councilModes", "councilStrategies", "strategyAliases"]),
 +  "../model.js": { Model },
 +  "../session.js": { Session },
 +  "../agent.js": { Agent: Agents },
@@ -2686,3 +2654,285 @@ index 0000000000000000000000000000000000000000..eb9c986fe3c909b5541ef511c414a715
 +  assert.equal(f.calls(), 0)
 +  assert.equal(f.snapshots.length, 0)
 +})
+diff --git a/packages/tui/src/personalize/council-choices.ts b/packages/tui/src/personalize/council-choices.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c5c6c7ea8893a6906eb054f136f52c80ca91c58
+--- /dev/null
++++ b/packages/tui/src/personalize/council-choices.ts
+@@ -0,0 +1,45 @@
++import { councilFields, councilModes, councilStrategies, strategyAliases } from "@opencode/util/personalize-council"
++
++export type Choice = { label: string; detail: string; insert: string; keys: string[] }
++
++// Complete only the leading option words. A question, including a multiline
++// question or a mention, belongs to the normal editor, not the picker.
++export function councilChoices(text: string) {
++  const match = /^\/council[ \t]+([^\r\n]*)$/.exec(text)
++  if (!match) return
++  const tokens = match[1].toLowerCase().split(/[ \t]+/)
++  const query = tokens.pop() ?? ""
++  let mode = "", strategy = ""
++  const used = new Set<string>()
++  for (const token of tokens) {
++    if (Object.hasOwn(councilModes, token) && !mode) mode = token
++    else if (strategyAliases.has(token) && !strategy) strategy = strategyAliases.get(token)!
++    else {
++      const field = /^(\w+)=(.+)$/.exec(token)
++      if (!field || !Object.hasOwn(councilFields, field[1])) return
++      used.add(field[1])
++    }
++  }
++  const options: Choice[] = []
++  function add(label: string, detail: string, insert = label + " ", alias = "") {
++    const keys = [label, alias].filter(Boolean)
++    if (keys.some(key => key.startsWith(query))) options.push({ label, detail, insert, keys })
++  }
++  if (!mode) for (const [name, detail] of Object.entries(councilModes)) {
++    if (name !== "independent" || strategy !== "consensus") add(name, detail)
++  }
++  if (!strategy) for (const { name, alias, detail } of councilStrategies) {
++    if (name === "consensus" && mode === "independent") continue
++    add(name, `${alias ? `(${alias}) ` : ""}${detail}`, name === "consensus" && !mode ? "collaborative consensus " : name + " ", alias)
++  }
++  if (!tokens.length) add("modes", "Show the complete council catalog on submit.", "modes ", "help")
++  for (const [name, field] of Object.entries(councilFields)) {
++    if (used.has(name) || (name === "rounds" && strategy && strategy !== "debate")) continue
++    if (name.startsWith("judge") && strategy &&
++      !(["council", "moa", "debate"].includes(strategy) || (name === "judge" && strategy === "router"))) continue
++    // A selected field leaves the cursor directly after '=' for its value.
++    if (query.endsWith("=")) continue
++    add(name + "=", field.description, name + "=")
++  }
++  if (options.length) return { query, options }
++}
+diff --git a/packages/tui/src/personalize/council-completion.tsx b/packages/tui/src/personalize/council-completion.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..1442607f07720a51bf5c25f9e5d91ee2a4f14c85
+--- /dev/null
++++ b/packages/tui/src/personalize/council-completion.tsx
+@@ -0,0 +1,107 @@
++/** @jsxImportSource @opentui/solid */
++import { useTerminalDimensions } from "@opentui/solid"
++import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
++import type { AutocompleteRef } from "../component/prompt/autocomplete"
++import { useData } from "../context/data"
++import { Keymap } from "../context/keymap"
++import { useLocation } from "../context/location"
++import { useTheme } from "../context/theme"
++import { createFooterMenuState } from "../mini/footer.menu"
++import { deleteCells } from "../prompt/content"
++import { councilChoices } from "./council-choices"
++
++// Keep upstream in charge of completing the command name, references and /cd.
++// The optional R module owns only the inline /council argument menu.
++export function decorate(stock: typeof import("../component/prompt/autocomplete")) {
++  const Stock = stock.Autocomplete
++  return { Autocomplete(props: Parameters<typeof Stock>[0]) {
++    const data = useData(), location = useLocation(), keys = Keymap.use(), theme = useTheme()
++    const size = useTerminalDimensions()
++    const [atEnd, setAtEnd] = createSignal(false)
++    const [dismissed, dismiss] = createSignal<string>()
++    const available = () => data.location.command.list(location.current)?.some(cmd => cmd.name === "council") === true
++    const choice = createMemo(() => {
++      if (!atEnd() || dismissed() === props.value) return
++      const result = councilChoices(props.value)
++      if (result && available()) return result
++    })
++    const [tick, layout] = createSignal(0)
++    const pos = createMemo(() => {
++      if (!choice()) return { top: 0, left: 0, width: 0, limit: 1 }
++      size(); tick()
++      const a = props.anchor()
++      return { top: a.y - (a.parent?.y ?? 0), left: a.x - (a.parent?.x ?? 0), width: a.width, limit: Math.max(1, Math.min(9, a.y - 1)) }
++    })
++    const menu = createFooterMenuState({ count: () => choice()?.options.length ?? 0, limit: () => pos().limit })
++    createEffect(() => { choice(); menu.reset() })
++    const visible = createMemo(() => !!choice())
++    createEffect(() => {
++      if (!visible()) return
++      const pop = keys.mode.push("autocomplete")
++      const timer = setInterval(() => layout(n => n + 1), 100)
++      onCleanup(() => { clearInterval(timer); pop() })
++    })
++    const close = () => dismiss(props.value)
++    function select(index = menu.selected()) {
++      const result = choice(), option = result?.options[index], input = props.input()
++      if (!result || !option || input.plainText !== props.value || input.getTextRange(0, input.cursorOffset) !== props.value) {
++        close()
++        return
++      }
++      // Matching fragments are ASCII; do not rebuild the rest of the draft or its extmarks.
++      deleteCells(input, input.cursorOffset - result.query.length, input.cursorOffset)
++      input.insertText(option.insert)
++    }
++    Keymap.createLayer(() => ({
++      mode: "autocomplete", target: props.input, enabled: visible,
++      commands: [
++        { id: "prompt.autocomplete.prev", run: () => menu.move(-1) },
++        { id: "prompt.autocomplete.next", run: () => menu.move(1) },
++        { id: "prompt.autocomplete.hide", run: close },
++        { id: "prompt.clear", run: close },
++        { id: "prompt.autocomplete.complete", run: () => select() },
++        { id: "prompt.autocomplete.select", run: () => { close(); keys.dispatch("prompt.submit") } },
++      ],
++    }))
++    // At the exact command name Tab still belongs to stock (it adds the space).
++    // Enter submits the literal draft, not the highlighted command or first mode.
++    Keymap.createLayer(() => ({
++      mode: "autocomplete", priority: 2, target: props.input,
++      enabled: () => props.value === "/council" && atEnd() && available(),
++      commands: [{ id: "prompt.autocomplete.select", run: () => {
++        keys.dispatch("prompt.autocomplete.hide")
++        keys.dispatch("prompt.submit")
++      } }],
++    }))
++    function attach(ref: AutocompleteRef) {
++      props.ref({
++        get visible() { return visible() ? "command" : ref.visible },
++        onInput(value) {
++          ref.onInput(value)
++          dismiss(undefined)
++          const input = props.input()
++          setAtEnd(input.getTextRange(0, input.cursorOffset) === value)
++        },
++        completeQueueableCommand: () => !visible() && ref.completeQueueableCommand(),
++      })
++    }
++    return <>
++      <Stock {...props} ref={attach} />
++      <Show when={choice()}>{result =>
++        <box position="absolute" top={pos().top - menu.rows() - 1} left={pos().left} width={pos().width}
++          zIndex={101} backgroundColor={theme.background.raised.high} paddingLeft={1}>
++          <text fg={theme.text.muted} wrapMode="none">Council · ↑↓ browse · Tab insert · Enter run · Esc close · {menu.selected()+1}/{result().options.length}</text>
++          <For each={result().options.slice(menu.offset(), menu.offset() + menu.rows())}>{(option, row) => {
++            const index = () => menu.offset() + row(), active = () => menu.selected() === index()
++            return <box backgroundColor={active() ? theme.background.action.primary.focused : undefined}
++              onMouseMove={() => menu.reveal(index())} onMouseUp={() => select(index())}>
++              <text fg={active() ? theme.text.action.primary.focused : theme.text.base} wrapMode="none">
++                {option.label + "  " + option.detail}
++              </text>
++            </box>
++          }}</For>
++        </box>
++      }</Show>
++    </>
++  } }
++}
+diff --git a/packages/tui/test/personalize-council-completion.test.tsx b/packages/tui/test/personalize-council-completion.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..07ba6a91ee69ddbcd38ba8d17adfe236a6677fb9
+--- /dev/null
++++ b/packages/tui/test/personalize-council-completion.test.tsx
+@@ -0,0 +1,78 @@
++import { expect, spyOn, test } from "bun:test"
++import { TextareaRenderable } from "@opentui/core"
++import * as stock from "../src/component/prompt/autocomplete"
++import { decorate } from "../src/personalize/council-completion"
++import { createAppFixture } from "./fixture/app"
++import { directory, json } from "./fixture/tui-client"
++
++test("council: Tab inserts, arrows browse, Enter runs the literal draft", async () => {
++  // Source tests don't run the release bundler. Install its decorator on the
++  // real component for this test only; do not mock the prompt, editor or keys.
++  const { Autocomplete } = decorate(stock)
++  using hook = spyOn(stock, "Autocomplete").mockImplementation(Autocomplete)
++  expect(hook).toBeDefined()
++  const id = "ses_council_prompt"
++  const location = { directory, project: { id: "project", directory, canonical: directory } }
++  const sent: { name: string; text?: string }[] = []
++  await using app = await createAppFixture({
++    args: { sessionID: id },
++    fetch: async (url, req) => {
++      if (url.pathname === `/api/session/${id}`) return json({ data: {
++        id, projectID: "project", title: "Council fixture", agent: "build", model: { providerID: "demo", id: "model" },
++        location: { directory }, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
++        time: { created: 0, updated: 0 },
++      } })
++      if (url.pathname === `/api/session/${id}/message`) return json({ data: [], cursor: {} })
++      if (url.pathname === `/api/session/${id}/inbox`) return json({ data: [] })
++      if (url.pathname === "/api/agent") return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
++      if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
++      if (url.pathname === "/api/model") return json({ location, data: [{ id: "model", providerID: "demo", name: "Demo Model", variants: [] }] })
++      if (url.pathname === "/api/command") return json({ location, data: [{ name: "council", description: "Council fixture command" }] })
++      if (url.pathname === `/api/session/${id}/command`) {
++        sent.push(await req.json())
++        return new Response(null, { status: 204 })
++      }
++    },
++  })
++  await app.ready
++  await app.waitForFrame(f => f.includes("Demo Model"))
++  const editor = app.renderer.currentFocusedEditor
++  if (!(editor instanceof TextareaRenderable)) throw Error("No focused textarea")
++  const keys = app.mockInput, picker = "Tab insert"
++  const bare = async () => {
++    await keys.typeText("/council")
++    await app.waitForFrame(f => f.includes("Council fixture command"))
++  }
++  await bare()
++  keys.pressEnter()
++  await app.waitFor(() => sent.length === 1)
++  expect(sent[0].name).toBe("council")
++  expect(sent[0].text ?? "").toBe("")
++  await app.waitFor(() => editor.plainText === "")
++  await bare()
++  keys.pressTab()
++  await app.waitForFrame(f => f.includes(picker) && f.includes("independent") && f.includes("debate"))
++  expect(editor.plainText).toBe("/council ")
++  keys.pressArrow("down")
++  await app.waitForFrame(f => f.includes("2/"))
++  keys.pressTab()
++  await app.waitFor(() => editor.plainText === "/council collaborative ")
++  await keys.typeText("deb")
++  await app.waitForFrame(f => f.includes("roundtable") && !f.includes("sidebyside"))
++  keys.pressTab()
++  await app.waitFor(() => editor.plainText === "/council collaborative debate ")
++  keys.pressEscape()
++  await app.waitForFrame(f => !f.includes(picker))
++  expect(editor.plainText).toBe("/council collaborative debate ")
++  await keys.typeText("which tests failed?")
++  expect(sent).toHaveLength(1)
++  keys.pressEnter()
++  await app.waitFor(() => sent.length === 2)
++  expect(sent[1].text).toBe("collaborative debate which tests failed?")
++  await app.waitFor(() => editor.plainText === "")
++  await keys.typeText("/council ")
++  await app.waitForFrame(f => f.includes(picker))
++  keys.pressEnter()
++  await app.waitFor(() => sent.length === 3)
++  expect(sent[2].text ?? "").toBe("")
++}, 25_000)
+diff --git a/packages/util/src/personalize-council.ts b/packages/util/src/personalize-council.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a572c4e1ecc4a38fcb8a062d95a0cf573cf9ae64
+--- /dev/null
++++ b/packages/util/src/personalize-council.ts
+@@ -0,0 +1,28 @@
++// Shared by the optional council tool, its help text and the prompt picker.
++export const councilModes = {
++  independent: "Blind reviewers; no peer transcript or parent history. A fresh judge receives anonymized slots.",
++  collaborative: "Reviewers may exchange answers or vote. The default text chair retains the invoking session context.",
++}
++
++export const councilStrategies = [
++  { name: "council", alias: "synth", detail: "Reviewers → judge synthesis." },
++  { name: "compare", alias: "sidebyside", detail: "Show answers side by side; no judge." },
++  { name: "debate", alias: "roundtable", detail: "1–5 rounds → judge. Private self-review or collaborative rebuttals." },
++  { name: "moa", alias: "map", detail: "Reviewers → judge aggregation." },
++  { name: "router", alias: "route", detail: "Select one reviewer before answering; no final judge/tester." },
++  { name: "consensus", alias: "vote", detail: "Collaborative only: reviewers vote; invalid/tied ballots get one correction." },
++  { name: "arena", alias: "", detail: "Show answers for you to choose; no judge." },
++]
++
++export const strategyAliases = new Map(councilStrategies.flatMap(({ name, alias }) =>
++  (alias ? [name, alias] : [name]).map((key): [string, string] => [key, name])))
++
++export const councilFields = {
++  members: { type: "array", items: { type: "string" }, description: 'Ordered provider/model slots; overrides council.json.' },
++  rounds: { type: "number", description: "Debate rounds (1–5, default 2)." },
++  judge: { type: "string", description: "Separate provider/model (router: selector only); defaults to the invoking model." },
++  reviewer_agent: { type: "string", description: "Tool-enabled reviewer profile; omit for text-only reviews." },
++  reviewer_tools: { type: "array", items: { type: "string" }, description: "Required reviewer tools, default [read] with reviewer_agent; checked before spawning." },
++  judge_agent: { type: "string", description: "Final judge/tester profile for council, moa or debate; router rejects this." },
++  judge_tools: { type: "array", items: { type: "string" }, description: "Required final agent tools, e.g. [shell] for executing tests; checked before spawning." },
++}

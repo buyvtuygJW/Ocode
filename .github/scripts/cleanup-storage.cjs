@@ -3,17 +3,18 @@
 // Repository-local retention. Never delete tags, workflow runs, or manual releases.
 const WORKFLOW = 'weekly_customautorel.yml';
 const KEEP = 3;
-const ARTIFACT = /^oc-(latest|fallback-last-success)-\d+-\d+$/;
-const RELEASE = /^patched-opencode-[0-9a-f]{12}$/;
+const ARTIFACT = /^(?:oc|ocode)-(latest|fallback-last-success)-\d+-\d+$/;
+const RELEASE = /^ocode-[0-9a-f]{12}$/;
+const LEGACY_RELEASE = /^patched-opencode-[0-9a-f]{12}$/;
 const REQUIRED_ASSETS = [
-  'opencode-windows-x64-custom.zip',
-  'opencode-windows-x64-baseline-custom.zip',
-  'opencode-linux-x64-custom.tar.gz',
-  'opencode-linux-x64-baseline-custom.tar.gz',
-  'opencode-linux-arm64-custom.tar.gz',
-  'opencode-darwin-x64-custom.zip',
-  'opencode-darwin-x64-baseline-custom.zip',
-  'opencode-darwin-arm64-custom.zip',
+  'ocode-windows-x64-custom.zip',
+  'ocode-windows-x64-baseline-custom.zip',
+  'ocode-linux-x64-custom.tar.gz',
+  'ocode-linux-x64-baseline-custom.tar.gz',
+  'ocode-linux-arm64-custom.tar.gz',
+  'ocode-darwin-x64-custom.zip',
+  'ocode-darwin-x64-baseline-custom.zip',
+  'ocode-darwin-arm64-custom.zip',
   'SHA256SUMS.txt',
 ];
 
@@ -49,11 +50,12 @@ function artifactPlan(artifacts, runs, currentRunId, now) {
 }
 
 function completeRelease(release) {
-  if (release.draft || release.prerelease || !RELEASE.test(release.tag_name)) return false;
-  if (!release.body?.includes('# Patched OpenCode Build')) return false;
+  const legacy = LEGACY_RELEASE.test(release.tag_name);
+  if (release.draft || release.prerelease || (!legacy && !RELEASE.test(release.tag_name))) return false;
+  if (!release.body?.includes(legacy ? '# Patched OpenCode Build' : '# ocode Build')) return false;
   const assets = new Set((release.assets || [])
     .filter((a) => a.state === 'uploaded' && a.size > 0).map((a) => a.name));
-  return REQUIRED_ASSETS.every((name) => assets.has(name));
+  return REQUIRED_ASSETS.every((name) => assets.has(legacy ? name.replace(/^ocode-/, 'opencode-') : name));
 }
 
 function releasePlan(releases, currentTag, now) {
@@ -115,7 +117,7 @@ async function cleanupReleases({ github, context, core, builtSha, builtLabel,
     return;
   }
   const releases = await github.paginate(github.rest.repos.listReleases, { ...context.repo, per_page: 100 });
-  const currentTag = `patched-opencode-${builtSha.slice(0, 12)}`;
+  const currentTag = `ocode-${builtSha.slice(0, 12)}`;
   if (!releases.some((r) => r.tag_name === currentTag && completeRelease(r))) {
     core.warning('Keeping all Releases: the current release does not contain every platform archive and SHA256SUMS.txt.');
     return;
