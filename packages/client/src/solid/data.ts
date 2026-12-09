@@ -2305,21 +2305,46 @@ export function createData(config: CreateDataInput) {
         sync(sessionID: string) {
           return sync.run(`session.permission:${sessionID}`, async () => {
             const started = deletionEpoch
-            const list = await api().permission.list({ sessionID }).catch(evictMissing)
-            if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "permission", sessionID, list)
+            // A list can be older than events received while its HTTP request
+            // was in flight. Replay both asks and settlements over that snapshot.
+            const updates = new Map<string, PermissionRequest | undefined>()
+            const off = config.event.listen(({ details: event }) => {
+              if (event.type === "permission.asked" && event.data.sessionID === sessionID)
+                updates.set(event.data.id, event.data)
+              if (event.type === "permission.replied" && event.data.sessionID === sessionID)
+                updates.set(event.data.requestID, undefined)
+            })
+            try {
+              const list = await api().permission.list({ sessionID }).catch(evictMissing)
+              if (disposed || (deletedAt.get(sessionID) ?? 0) > started) return
+              const pending = new Map(list.map((request) => [request.id, request]))
+              for (const [id, request] of updates) {
+                if (request) pending.set(id, request)
+                else pending.delete(id)
+              }
+              setStore("session", "permission", sessionID, [...pending.values()])
+            } finally {
+              off()
+            }
           })
         },
         invalidate(sessionID: string) {
           sync.invalidate(`session.permission:${sessionID}`)
         },
-        async reply(input: PermissionReplyInput) {
+        async reply(input: PermissionReplyInput): Promise<void> {
           await api()
             .permission.reply(input)
             .catch((error: unknown) => {
               if (!isPermissionNotFoundError(error)) throw error
             })
-          removePermission(input.sessionID, input.requestID)
+          // Saving a partial CRUD policy can succeed without settling the
+          // request. Only a settlement event or an authoritative list removes it.
+          // Re-read after the POST so a missed event also has a recovery path.
+          const permission = result.session.permission
+          permission.invalidate(input.sessionID)
+          // Surface a failed confirmation to the presenter instead of leaving
+          // its controls disabled waiting for an event that may never arrive.
+          await permission.sync(input.sessionID)
         },
       },
       form: {

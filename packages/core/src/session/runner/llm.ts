@@ -21,6 +21,8 @@ import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
 import { Job } from "../../job.js"
 import { SessionHistory } from "../history.js"
+import { ordinaryHistory } from "../../personalize/ordinary-history.js"
+import { Permission } from "../../permission.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionModelTransport } from "../model-transport.js"
 import { SessionMessage } from "../message.js"
@@ -310,7 +312,7 @@ const layer = Layer.effect(
           model: loaded.model,
           tools: loaded.tools,
           initial: loaded.initial,
-          messages: loaded.messages,
+          messages: yield* ordinaryHistory(db, sessionID, loaded.messages),
         })
         const prepared = yield* context.request
           .primary({
@@ -563,6 +565,7 @@ export const node = makeLocationNode({
     ServerHandoff.node,
     CodeModeRepl.node,
     ToolOutput.node,
+    Permission.node,
     Database.node,
   ],
 })

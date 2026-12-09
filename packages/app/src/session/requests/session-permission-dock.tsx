@@ -1,5 +1,6 @@
 import { Option, Schema } from "effect"
 import { For, Show } from "solid-js"
+import { PermissionControls, type PermissionControlsProps } from "./permission-controls"
 import type { PermissionRequest } from "@opencode/client/promise"
 import { Button } from "@opencode/ui/button"
 import { DockPrompt } from "@opencode/session-ui/dock-prompt"
@@ -13,7 +14,7 @@ const isString = Schema.is(Schema.String)
 export function SessionPermissionDock(props: {
   request: PermissionRequest
   responding: boolean
-  onDecide: (response: "once" | "always" | "reject") => void
+  onDecide: PermissionControlsProps["onDecide"]
 }) {
   const language = useLanguage()
 
@@ -45,7 +46,7 @@ export function SessionPermissionDock(props: {
           <div data-slot="permission-header-title">{language.t("notification.permission.title")}</div>
         </div>
       }
-      footer={
+      footer={props.request.metadata?.required !== true ? <><div /><PermissionControls {...props} /></> :
         <>
           <div />
           <div data-slot="permission-footer-actions">

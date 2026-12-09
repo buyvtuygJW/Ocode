@@ -16,9 +16,11 @@ import { resolveOpencodePty } from "./opencode-pty"
 import { resolveRipgrep } from "./ripgrep"
 import { NativeArch } from "../../../script/native-arch"
 import { bundledModelsSnapshot, modelsSnapshotPlugin } from "../../core/script/models-snapshot"
+import { cliName as binary, PersonalizeBuild } from "../../../.personalize/build.mjs"
 
+if (process.env.OPENCODE_CHANNEL !== undefined && Script.channel !== process.env.OPENCODE_CHANNEL)
+  throw new Error("Build channel was captured before normalization")
 const dir = path.resolve(import.meta.dirname, "..")
-const binary = "opencode"
 const outdir = path.resolve(
   dir,
   process.argv.find((arg) => arg.startsWith("--outdir="))?.slice("--outdir=".length) ?? "dist",
@@ -200,7 +202,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
   const name = target.replace(binary, "cli")
   const executablePath = await compileExecutable(item)
   console.log(`building ${name}`)
-  const result = await Bun.build({
+  const result = await PersonalizeBuild.build({
     entrypoints: ["./src/index.ts", "./src/photon-worker.ts", "./src/claude-folder-worker.ts"],
     tsconfig: "./tsconfig.json",
     plugins: [
@@ -228,7 +230,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
       autoloadPackageJson: true,
       target: target.replace(binary, "bun") as Bun.Build.CompileTarget,
       ...(executablePath ? { executablePath } : {}),
-      outfile: path.join(outdir, name, "bin", binary),
+      outfile: path.join(outdir, name, "bin", "ocode"),
       execArgv: [
         "--smol",
         `--user-agent=opencode/${Script.channel}/${Script.version}/cli`,

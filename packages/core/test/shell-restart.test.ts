@@ -96,7 +96,7 @@ const world = Effect.gen(function* () {
           LayerNodePlatform.aiClient.replace(Layer.succeedContext(Context.pick(AI.Service)(llm))),
           PersistentPty.node.replace(PersistentPty.configured(daemon.options)),
           Environment.node.replace(recordingEnvironmentLayer(spawns)),
-          Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+          Permission.node.replace(permissionLayer({ assert: () => Effect.void, assertNotDenied: () => Effect.void })),
           Watcher.node.replace(Watcher.configured({ enabled: false })),
           offlineModels,
           model,

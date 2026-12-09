@@ -162,7 +162,7 @@ describe("MCP tools", () => {
       expect(asked[0]).toMatchObject({
         action: "fixture_echo",
         resources: ["*"],
-        metadata: { input: { text: "open issues" } },
+        metadata: { input: { text: "open issues" }, filesystemEffects: "unknown" },
         sessionID: SESSION,
       })
       expect(server.seen.calls).toEqual([])
@@ -238,7 +238,10 @@ describe("MCP tools", () => {
         text("hello"),
         { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
       ])
-      expect(asked.at(-1)).toMatchObject({ action: "opencode_read_mcp_resource", resources: ["fixture:docs://readme"] })
+      expect(asked.at(-1)).toMatchObject({
+        action: "opencode_read_mcp_resource", resources: ["fixture:docs://readme"],
+        metadata: { server: "fixture", uri: README.uri, filesystemEffects: "unknown" },
+      })
       const missing = yield* run(
         'return await tools.opencode.read_mcp_resource({ server: "missing", uri: "docs://readme" })',
       )
