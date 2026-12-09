@@ -369,6 +369,15 @@ run_opencode_build() {
     return 1
   fi
   echo "Binary reports: $reported"
+  # Test the actual compiled hooks; the undecorated source CLI is not the product.
+  local acp_test=test/acp/personalize-background-permission.test.ts acp_log
+  if [[ ! -f "$pkg/$acp_test" ]] ||
+     ! acp_log="$(cd "$pkg" && OPENCODE_ACP_TEST_BIN="$OLDPWD/$bin" NO_COLOR=1 bun test "./$acp_test" 2>&1)" ||
+     ! grep -Eq '^[[:space:]]*1 pass[[:space:]]*$' <<<"$acp_log"; then
+    printf 'ERROR: compiled ACP background permission regression failed\n%s\n' "${acp_log:-missing test}"
+    return 1
+  fi
+  printf '%s\n' "$acp_log"
   return 0
 }
 

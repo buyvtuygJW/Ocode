@@ -122,6 +122,13 @@ test('inline script scalars leave room below the Actions 21000-character express
   assert.ok(checked > 0, 'must inspect the workflow scripts');
 });
 
+test('build fetches the commit inspected by preflight, not production a second time', () => {
+  const resolve = workflow.split('- name: Resolve upstream Bun version')[1].split('- name: Preflight')[0];
+  assert.match(resolve, /git checkout --detach FETCH_HEAD[\s\S]*echo "upstream_sha=\$\(git rev-parse HEAD\)" >> "\$GITHUB_OUTPUT"/);
+  const build = workflow.split('- name: Build latest upstream or fallback')[1].split('- name: Package CLI artifacts')[0];
+  assert.match(build, /UPSTREAM_REF: \$\{\{ steps\.bunver\.outputs\.upstream_sha \}\}/);
+});
+
 for (const scenario of ['latest', 'missing-receipt', 'stale-receipt', 'fallback', 'fallback-fails']) {
   test(`external entry point preserves ${scenario} control flow`, () => {
     const result = spawnSync(bash, ['--noprofile', '--norc', '-s'], {

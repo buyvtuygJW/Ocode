@@ -158,6 +158,7 @@ jobs:
           BUN_VERSION="$(node -p "require('./package.json').packageManager.split('@')[1]")"
 
           echo "bun_version=$BUN_VERSION" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Using upstream Bun version: $BUN_VERSION"
 
       - name: Preflight resolved upstream patch compatibility
@@ -182,6 +183,9 @@ jobs:
         id: build
         shell: bash
         env:
+          # Build exactly the source whose hooks and Bun version we checked,
+          # even if production advances while this job sets up the toolchain.
+          UPSTREAM_REF: ${{ steps.bunver.outputs.upstream_sha }}
           LAST_SUCCESS: ${{ steps.load_state.outputs.last_success }}
         run: bash .github/workflows/build-personalize.sh
 

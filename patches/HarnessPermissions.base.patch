@@ -2599,42 +2599,6 @@ index c1c0735f57e4bf3058aada981c2b994d40060e3c..cc684bb573260ad4899f261f5792f57b
      async close() {
        if (!inputClosed) {
          inputClosed = true
-diff --git a/packages/cli/test/acp/background-turn.subprocess.test.ts b/packages/cli/test/acp/background-turn.subprocess.test.ts
-index e09ef9bb286bb9db445daf42c86d8b12af92cf5e..b765aa335a280208e35021d449fa25ef7d550508 100644
---- a/packages/cli/test/acp/background-turn.subprocess.test.ts
-+++ b/packages/cli/test/acp/background-turn.subprocess.test.ts
-@@ -37,8 +37,29 @@ test("streams turns woken by background shells and keeps the session usable", as
-   const acp = fixture.spawn()
-   await initialize(acp)
-   const { sessionId } = await newSession(acp, fixture.home)
--  const prompt = (text: string) =>
--    acp.request<PromptResponse>("session/prompt", { sessionId, prompt: [{ type: "text", text }] }).then(expectOk)
-+  const prompt = async (text: string) => {
-+    const response = acp.request<PromptResponse>("session/prompt", {
-+      sessionId, prompt: [{ type: "text", text }],
-+    }).then(expectOk)
-+    // v12 deliberately asks even when stock shell rules allow unknown effects.
-+    // Exercise the actual client response instead of bypassing that approval.
-+    if (text === "run the slow shell" || text === "run the fast shell") {
-+      const request = await acp.waitForMessage(
-+        (message) => message.method === "session/request_permission",
-+        "the explicit unknown-shell approval",
-+      )
-+      expect(typeof request.id).toBe("number")
-+      expect(request.params).toMatchObject({
-+        sessionId,
-+        toolCall: { rawInput: { command: text === "run the slow shell" ? releasedCommand : fastCommand } },
-+        options: expect.arrayContaining([expect.objectContaining({ optionId: "once", kind: "allow_once" })]),
-+      })
-+      await acp.respond(request.id as number, {
-+        outcome: { outcome: "selected", optionId: "once" },
-+      })
-+    }
-+    return await response
-+  }
-   const update = (description: string, match: (update: Record<string, unknown>) => boolean) =>
-     acp
-       .waitForMessage(
 diff --git a/packages/core/test/subagent-idle-e2e.test.ts b/packages/core/test/subagent-idle-e2e.test.ts
 index 6541baba45d052ee8026579e00d5c2d34da0a3e8..f62c5bb9e0c1148434bbd8b33cd0c995e1dbc05a 100644
 --- a/packages/core/test/subagent-idle-e2e.test.ts
@@ -2998,29 +2962,17 @@ diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session
 index 294176bd7cda7f31b12348a277b680bd2093d39d..69e08e413ca722c7b4e0053bedd825c53cc62636 100644
 --- a/packages/core/src/session/runner/llm.ts
 +++ b/packages/core/src/session/runner/llm.ts
-@@ -20,6 +20,8 @@ import { SessionInbox } from "../inbox.js"
- import { SessionBackground } from "../background.js"
- import { Job } from "../../job.js"
+@@ -22,2 +22,4 @@ import { Job } from "../../job.js"
  import { SessionHistory } from "../history.js"
 +import { ordinaryHistory } from "../../personalize/ordinary-history.js"
 +import { Permission } from "../../permission.js"
  import { SessionModelRequest } from "../model-request.js"
- import { SessionModelTransport } from "../model-transport.js"
- import { SessionMessage } from "../message.js"
-@@ -280,7 +282,7 @@ const layer = Layer.effect(
-           model: loaded.model,
-           tools: loaded.tools,
+@@ -282,3 +284,3 @@ const layer = Layer.effect(
            initial: loaded.initial,
 -          messages: loaded.messages,
 +          messages: yield* ordinaryHistory(db, sessionID, loaded.messages),
          })
-         const prepared = yield* context.request
-           .primary({
-@@ -515,6 +517,7 @@ export const node = makeLocationNode({
-     PersistentPty.node,
-     ServerHandoff.node,
+@@ -517,2 +519,3 @@ export const node = makeLocationNode({
      ToolOutput.node,
 +    Permission.node,
      Database.node,
-   ],
- })

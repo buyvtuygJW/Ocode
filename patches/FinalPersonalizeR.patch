@@ -43,10 +43,10 @@ index 000000000..33bca818e
 +}
 diff --git a/packages/core/src/plugin/personalize.ts b/packages/core/src/plugin/personalize.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..dc3cc06256181ca555131fa669126d0833f6e18b
+index 0000000000000000000000000000000000000000..75560948c19e62a0633da5cad1cc6248bb94ff20
 --- /dev/null
 +++ b/packages/core/src/plugin/personalize.ts
-@@ -0,0 +1,988 @@
+@@ -0,0 +1,990 @@
 +export * as PersonalizePlugin from "./personalize.js"
 +
 +// ============================================================================
@@ -71,7 +71,7 @@ index 0000000000000000000000000000000000000000..dc3cc06256181ca555131fa669126d08
 +import path from "path"
 +import { randomUUID } from "node:crypto"
 +import { writeFile } from "node:fs/promises"
-+import { LanguageModel, AI, Message, type RequestOptions } from "@opencode/ai/effect"
++import { AI, Message, type RequestOptions } from "@opencode/ai/effect"
 +import { HttpClientRequest } from "effect/http"
 +import { Model } from "../model.js"
 +import { Session } from "../session.js"
@@ -537,7 +537,9 @@ index 0000000000000000000000000000000000000000..dc3cc06256181ca555131fa669126d08
 +      const options = councilMemberOptions(resolved.model.options)
 +      const request = capRequest({
 +        ...options,
-+        model: new LanguageModel({ ...LanguageModel.input(resolved.model), options }),
++        // Copy the resolved fields (including API/auth) but replace options.
++        // A model factory can merge the original API presets back in here.
++        model: Object.assign({}, resolved.model, { options }),
 +        system: [],
 +        messages: [Message.user(input.prompt)],
 +        tools: [],
