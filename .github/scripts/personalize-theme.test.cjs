@@ -31,6 +31,7 @@ function fixture(on = true, code = javascript) {
     RGBA,
     useRenderer: () => ({ setBackgroundColor() {} }),
     createEffect: (fn) => fn(),
+    createRoot: (fn) => fn(() => {}),
     createMemo: (fn) => fn,
     createSignal: (initial) => { let value = initial; return [() => value, (next) => { value = next; }]; },
     onCleanup: () => {},

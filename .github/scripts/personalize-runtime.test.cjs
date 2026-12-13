@@ -32,7 +32,7 @@ async function loader(input = source.slice(0, end), specifier = 'fixture') {
       return '/fixture/effect.js';
     } }) }
       : name === 'node:fs' ? { readFileSync: () => 'fixture TypeScript', mkdirSync: noIO, mkdtempSync: noIO, rmSync: noIO }
-      : name === 'node:fs/promises' ? { readFile: noIO, writeFile: noIO, mkdir: noIO }
+      : name === 'node:fs/promises' ? { readFile: noIO, writeFile: noIO, mkdir: noIO, lstat: noIO, open: noIO }
       : name.startsWith('node:') ? await import(name)
       : { Context: {}, Deferred: {}, Effect: {}, JsonSchema: {}, Schema: {}, Scope: {} };
     const module = new vm.SyntheticModule(Object.keys(exports), function () {

@@ -7,8 +7,8 @@ out=$(realpath -m "${1:?usage: build-v15-recovery.sh NEW_OUTPUT_DIRECTORY}")
 [[ ! -e $out ]] || { echo "Refusing to overwrite $out" >&2; exit 2; }
 [[ $(bun --version) == 1.4.4 && $(node -p 'process.versions.node.split(".")[0]') == 24 ]] ||
   { echo 'Use Bun 1.4.4 and Node 24 on PATH.' >&2; exit 2; }
-sha=62422f46fb0c69b3af1bc31d89fc9486ef96817f
-archive_sha=f0eb9790741f47079fee95f584c5088674e8a48efbda6d5d6699de2d243a922e
+sha=8c74af269596e4964b8d5551388ee01917bec921
+archive_sha=8b4e8bd8f3848d9f1640943c04995d0d049da9c83766c221b92ceb0279700c9e
 tmp=$(mktemp -d "${TMPDIR:-/var/tmp}/v15-recovery.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 archive=${V15_SOURCE_ARCHIVE:-"$tmp/source.tgz"}
@@ -19,7 +19,8 @@ echo "$archive_sha  $archive" | sha256sum -c -
 mkdir "$tmp/src"
 tar xzf "$archive" --strip-components=1 -C "$tmp/src"
 cd "$tmp/src"
-export HUSKY=0 OPENCODE_VERSION=2.4.6 OPENCODE_CHANNEL=latest OPENCODE_TARGET=windows-x64
+OPENCODE_VERSION=$(node -p 'require("./packages/cli/package.json").version')
+export HUSKY=0 OPENCODE_VERSION OPENCODE_CHANNEL=latest OPENCODE_TARGET=windows-x64
 export APPLIED_SCIENCE=on APPLIED_TRANSPARENCY=on APPLIED_RSI=on
 unset OPENCODE_MODELS_SNAPSHOT OPENCODE_RELEASE_NOTES OPENCODE_SIGNED_HELPERS_DIR OPENCODE_PTY_BIN BUN_COMPILE_RELEASE
 git init -q

@@ -1,10 +1,8 @@
 diff --git a/packages/core/src/session/title.ts b/packages/core/src/session/title.ts
-index c3b2c53b95328cdb9129589840a3957c7c3a3c14..d7f74213ebf73350bbd545c4ede25f2c0b409883 100644
+index d720d1fc7b5dd344400ceac6cd86c6d5203e5050..e2ca9b632b934575e150ce00acfc21dcbadf2ee4 100644
 --- a/packages/core/src/session/title.ts
 +++ b/packages/core/src/session/title.ts
-@@ -18,32 +18,21 @@ import type { SessionRunnerModel } from "./runner/model.js"
- import { SessionSchema } from "./schema.js"
- import { SessionUsage } from "./usage.js"
+@@ -19,28 +19,17 @@ import { SessionUsage } from "./usage.js"
  import { SessionStore } from "./store.js"
 +import { dateTitle, createTitleRenamer, watchTitleRename } from "../personalize/session-naming.js"
 +import { prepareTitle } from "../personalize/title-request.js"
@@ -37,20 +35,12 @@ index c3b2c53b95328cdb9129589840a3957c7c3a3c14..d7f74213ebf73350bbd545c4ede25f2c
  export const isUntitled = (session: SessionSchema.Info) =>
 +  session.title === dateTitle(session.time.created) ||
    isExactRootFallback({
-     title: session.title,
-     time: { created: DateTime.toEpochMillis(session.time.created) },
-@@ -88,7 +77,7 @@ export const layer = Layer.effect(
-             })
-           : Effect.void,
+@@ -89,3 +78,3 @@ export const layer = Layer.effect(
        )
 -      const prepared = yield* context.request.title({
 +      const prepared = yield* prepareTitle(context, {
          session: input.session,
-         agent: input.agent.id,
-         model: input.model,
-@@ -131,64 +120,40 @@ export const layer = Layer.effect(
-     })
- 
+@@ -132,60 +121,36 @@ export const layer = Layer.effect(
      const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
 -      const watch = yield* Effect.acquireRelease(
 -        Effect.sync(() => {
@@ -129,24 +119,16 @@ index c3b2c53b95328cdb9129589840a3957c7c3a3c14..d7f74213ebf73350bbd545c4ede25f2c
 -            title: truncate(title),
 +            title,
            },
-           { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
-         )
 diff --git a/packages/core/test/session-title.test.ts b/packages/core/test/session-title.test.ts
-index 471f14fbe6b0e6c81a689b53adfff9bf00712df8..c858599f4c6f1aaff259334f08bfba29664b1004 100644
+index 8423c1e395b14185ddcbe160f132756238409f46..c1a329ed51df18193cc039045d1b9f22361bdde1 100644
 --- a/packages/core/test/session-title.test.ts
 +++ b/packages/core/test/session-title.test.ts
-@@ -67,7 +67,7 @@ const providerRejected = (input: { readonly message: string }) =>
- 
- const successfulTitle = () =>
+@@ -63,3 +63,3 @@ const successfulTitle = () =>
    Stream.make(
 -    StreamEvent.textDelta({ id: "title", text: "Generated Title\n" }),
 +    StreamEvent.textDelta({ id: "title", text: "Tree\n" }),
      StreamEvent.finish({
-       reason: "stop",
-       usage: {
-@@ -201,569 +201,289 @@ const enableTitleAgent = Effect.gen(function* () {
-   })
- })
+@@ -197,59 +197,78 @@ const enableTitleAgent = Effect.gen(function* () {
  
 -it.effect("generates a title from the sole user message and renames the session", () =>
 -  Effect.gen(function* () {
@@ -223,50 +205,20 @@ index 471f14fbe6b0e6c81a689b53adfff9bf00712df8..c858599f4c6f1aaff259334f08bfba29
 -      yield* insertSession(sessionID)
 -      yield* prompt(sessionID, "Investigate performance across four hosts without making changes")
 -      // Sanitized shape of a live Luna response: both messages are output_text, not reasoning.
--      titleStream = (request) =>
--        Stream.fromIterable([
--          {
--            type: "response.output_item.added",
--            item: { type: "message", id: "commentary", ...(timing === "start" ? { phase: "commentary" } : {}) },
--          },
--          {
--            type: "response.output_text.delta",
--            item_id: "commentary",
--            delta: "We need title only. Need capture investigation four machines performance read-only. Title concise.",
--          },
--          {
--            type: "response.output_item.done",
--            item: { type: "message", id: "commentary", phase: "commentary" },
--          },
--          { type: "response.output_item.added", item: { type: "message", id: "final", phase: "final_answer" } },
--          { type: "response.output_text.delta", item_id: "final", delta: "Read-only performance investigation" },
--          { type: "response.output_item.done", item: { type: "message", id: "final", phase: "final_answer" } },
--          { type: "response.completed", response: { id: "response_title" } },
--        ]).pipe(
--          Stream.map((event) => Schema.decodeUnknownSync(OpenAIResponses.protocol.stream.event)(JSON.stringify(event))),
--          Stream.mapAccumEffect(
--            () => OpenAIResponses.protocol.stream.initial(request),
--            OpenAIResponses.protocol.stream.step,
--          ),
--        )
--
--      const title = yield* SessionTitle.Service
--      yield* title.generate(sessionID)
--
--      const store = yield* SessionStore.Service
--      expect(requests).toHaveLength(1)
--      expect((yield* store.get(sessionID))?.title).toBe("Read-only performance investigation")
--    }),
--  )
--
--it.effect("runs title hooks instead of context hooks", () =>
--  Effect.gen(function* () {
--    yield* enableTitleAgent
--    const sessionID = Session.ID.make("ses_title_hook")
--    yield* insertSession(sessionID)
--    yield* prompt(sessionID, "Redact this message")
--
--    const hooks = yield* PluginHooks.Service
+-      const events = [
+-        {
+-          type: "response.output_item.added",
+-          item: { type: "message", id: "commentary", ...(timing === "start" ? { phase: "commentary" } : {}) },
+-        },
+-        {
+-          type: "response.output_text.delta",
+-          item_id: "commentary",
+-          delta: "We need title only. Need capture investigation four machines performance read-only. Title concise.",
+-        },
+-        {
+-          type: "response.output_item.done",
+-          item: { type: "message", id: "commentary", phase: "commentary" },
+-        },
 +function requestText() {
 +  expect(requests).toHaveLength(1)
 +  const request = requests[0]!
@@ -300,23 +252,36 @@ index 471f14fbe6b0e6c81a689b53adfff9bf00712df8..c858599f4c6f1aaff259334f08bfba29
 +for (const timing of ["start", "end"] as const) {
 +  it.effect(`excludes commentary from titles when the response phase arrives at ${timing}`, () => Effect.gen(function* () {
 +    const f = yield* start({ first: "Investigate performance across four hosts without making changes" })
-+    titleStream = (request) => {
-+      const events = [
++    const events = [
 +        { type: "response.output_item.added", item: { type: "message", id: "commentary",
 +          ...(timing === "start" ? { phase: "commentary" } : {}) } },
 +        { type: "response.output_text.delta", item_id: "commentary",
 +          delta: "We need title only. Need capture investigation four machines performance read-only. Title concise." },
 +        { type: "response.output_item.done", item: { type: "message", id: "commentary", phase: "commentary" } },
-+        { type: "response.output_item.added", item: { type: "message", id: "final", phase: "final_answer" } },
+         { type: "response.output_item.added", item: { type: "message", id: "final", phase: "final_answer" } },
+-        { type: "response.output_text.delta", item_id: "final", delta: "Read-only performance investigation" },
 +        { type: "response.output_text.delta", item_id: "final", delta: "Speed" },
-+        { type: "response.output_item.done", item: { type: "message", id: "final", phase: "final_answer" } },
-+        { type: "response.completed", response: { id: "response_title" } },
-+      ]
-+      const decode = Schema.decodeUnknownSync(OpenAIResponses.protocol.stream.event)
-+      return Stream.fromIterable(events.map((event) => decode(JSON.stringify(event)))).pipe(
-+        Stream.mapAccumEffect(() => OpenAIResponses.protocol.stream.initial(request), OpenAIResponses.protocol.stream.step),
-+      )
-+    }
+         { type: "response.output_item.done", item: { type: "message", id: "final", phase: "final_answer" } },
+@@ -271,498 +290,200 @@ for (const timing of ["start", "end"] as const)
+         )
+-
+-      const title = yield* SessionTitle.Service
+-      yield* title.generate(sessionID)
+-
+-      const store = yield* SessionStore.Service
+-      expect(requests).toHaveLength(1)
+-      expect((yield* store.get(sessionID))?.title).toBe("Read-only performance investigation")
+-    }),
+-  )
+-
+-it.effect("runs title hooks instead of context hooks", () =>
+-  Effect.gen(function* () {
+-    yield* enableTitleAgent
+-    const sessionID = Session.ID.make("ses_title_hook")
+-    yield* insertSession(sessionID)
+-    yield* prompt(sessionID, "Redact this message")
+-
+-    const hooks = yield* PluginHooks.Service
 +    yield* f.run
 +    expect(requests.length).toBe(1)
 +    expect((yield* f.get)?.title).toBe(`${stamp}-Speed`)
@@ -894,7 +859,7 @@ index 471f14fbe6b0e6c81a689b53adfff9bf00712df8..c858599f4c6f1aaff259334f08bfba29
 -    titleStream = () =>
 -      Stream.fail(
 -        new AIError({
--          reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
+-          reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
 -        }),
 -      )
 -
@@ -959,7 +924,7 @@ index 471f14fbe6b0e6c81a689b53adfff9bf00712df8..c858599f4c6f1aaff259334f08bfba29
 +]) it.effect(scenario.name, () => Effect.gen(function* () {
 +  const f = yield* start({ title: scenario.initial })
 +  const error = scenario.transport
-+    ? new AIError({ reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }) })
++    ? new AIError({ reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }) })
 +    : providerRejected({ message: "Provider unavailable" })
 +  titleStream = () => Stream.fail(error)
 +  yield* f.run
@@ -987,5 +952,3 @@ index 471f14fbe6b0e6c81a689b53adfff9bf00712df8..c858599f4c6f1aaff259334f08bfba29
 +  expect((yield* f.get)?.title).toBe("Manual title")
 +}))
  
- it.effect("preserves a same-text manual rename completed while regeneration is in flight", () =>
-   Effect.gen(function* () {

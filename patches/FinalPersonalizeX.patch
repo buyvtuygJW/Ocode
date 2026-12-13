@@ -98,18 +98,19 @@ index 0000000000000000000000000000000000000000..9a0ac1e84653985b10981d75ffac9571
 +}
 diff --git a/packages/tui/src/personalize/theme.ts b/packages/tui/src/personalize/theme.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..a495820f7e553d4e815f0e65b70fd59c98394cd6
+index 0000000000000000000000000000000000000000..8a8db98ac92240d6d36ae8adc786d3e5cc4dbff6
 --- /dev/null
 +++ b/packages/tui/src/personalize/theme.ts
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,70 @@
 +import { RGBA } from "@opentui/core"
 +import { useRenderer } from "@opentui/solid"
-+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
++import { createEffect, createMemo, createRoot, createSignal, onCleanup } from "solid-js"
 +import { createComponentTheme } from "../theme/component"
 +import { useStorageOptional } from "../context/storage"
 +
 +type Themes = ReturnType<typeof import("../context/theme").useThemes>
-+const facades = new WeakMap<Themes, ReturnType<typeof facade>>()
++type Shared = { value: ReturnType<typeof facade>; users: number; dispose: () => void }
++const facades = new WeakMap<Themes, Shared>()
 +const NONE = RGBA.fromInts(0, 0, 0, 0)
 +
 +function facade(source: Themes) {
@@ -132,12 +133,21 @@ index 0000000000000000000000000000000000000000..a495820f7e553d4e815f0e65b70fd59c
 +export function decorate(stock: typeof import("../context/theme")) {
 +  const useThemes = () => {
 +    const source = stock.useThemes()
-+    const existing = facades.get(source)
-+    if (existing) return existing
-+    const value = facade(source)
-+    facades.set(source, value)
-+    onCleanup(() => facades.delete(source))
-+    return value
++    // A component using the theme can unmount before its siblings. Keep the
++    // memo and renderer effect alive until the final consumer releases them.
++    let shared = facades.get(source)
++    if (!shared) {
++      shared = createRoot(dispose => ({ value: facade(source), users: 0, dispose }))
++      facades.set(source, shared)
++    }
++    const entry = shared
++    entry.users++
++    onCleanup(() => {
++      if (--entry.users) return
++      facades.delete(source)
++      entry.dispose()
++    })
++    return entry.value
 +  }
 +  const useTheme: typeof stock.useTheme = () => {
 +    const theme = stock.useTheme()
@@ -164,11 +174,14 @@ index 0000000000000000000000000000000000000000..a495820f7e553d4e815f0e65b70fd59c
 +}
 diff --git a/packages/tui/test/personalize-transparency-plugin.test.tsx b/packages/tui/test/personalize-transparency-plugin.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..2131f7ce72c005b8e58759f41ae37ca3a8c5674a
+index 0000000000000000000000000000000000000000..98f588f72cd72c2dca2a0fe209417664dfb58428
 --- /dev/null
 +++ b/packages/tui/test/personalize-transparency-plugin.test.tsx
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,133 @@
++/** @jsxImportSource @opentui/solid */
 +import { InputRenderable } from "@opentui/core"
++import { testRender } from "@opentui/solid"
++import { createSignal, Show } from "solid-js"
 +import { expect, test } from "bun:test"
 +import { takeDraft } from "../src/component/prompt/draft-stash"
 +import { ConfigProvider, useConfig } from "../src/config"
@@ -176,7 +189,60 @@ index 0000000000000000000000000000000000000000..2131f7ce72c005b8e58759f41ae37ca3
 +import { TuiKeybind } from "../src/config/keybind"
 +import { decorate } from "../src/personalize/keybind"
 +import { createAppFixture } from "./fixture/app"
-+import { tmpdir } from "./fixture/fixture"
++import { emptyThemeSource, tmpdir } from "./fixture/fixture"
++import { TestTuiContexts } from "./fixture/tui-environment"
++import { createTuiResolvedConfig } from "./fixture/tui-runtime"
++import * as stock from "../src/context/theme"
++import { decorate as decorateTheme } from "../src/personalize/theme"
++
++test("shared transparency survives first consumer disposal and resets after the last", async () => {
++  await using state = await tmpdir()
++  const themed = decorateTheme(stock)
++  const [first, showFirst] = createSignal(true)
++  const [second, showSecond] = createSignal(true)
++  const [third, showThird] = createSignal(false)
++  const consumers: ReturnType<typeof themed.useThemes>[] = []
++  function Consumer() {
++    consumers.push(themed.useThemes())
++    return null
++  }
++  const app = await testRender(() => (
++    <TestTuiContexts paths={{ state: state.path }}>
++      <ConfigProvider config={createTuiResolvedConfig()}>
++        <ThemeProvider mode="dark" source={emptyThemeSource}>
++          <Show when={first()}><Consumer /></Show>
++          <Show when={second()}><Consumer /></Show>
++          <Show when={third()}><Consumer /></Show>
++        </ThemeProvider>
++      </ConfigProvider>
++    </TestTuiContexts>
++  ))
++  try {
++    await app.renderOnce()
++    const survivor = consumers[1]!
++    expect(consumers[0]).toBe(survivor)
++    const base = survivor.currentTokens().background.base
++    showFirst(false)
++    await app.renderOnce()
++    survivor.toggleTransparent()
++    await app.renderOnce()
++    expect(survivor.currentTokens().background.base.toInts()).toEqual([0, 0, 0, 0])
++    showThird(true)
++    await app.renderOnce()
++    expect(consumers[2]).toBe(survivor)
++    consumers[2]!.toggleTransparent()
++    expect(survivor.currentTokens().background.base).toBe(base)
++    showSecond(false)
++    showThird(false)
++    await app.renderOnce()
++    showFirst(true)
++    await app.renderOnce()
++    expect(consumers).toHaveLength(4)
++    expect(consumers[3]).not.toBe(survivor)
++  } finally {
++    app.renderer.destroy()
++  }
++})
 +
 +test("transparency command uses native plugin keyboard/palette registration and unloads", async () => {
 +  takeDraft(undefined)
