@@ -129,10 +129,10 @@ index 12a909421791693cf85f74cef75978050f3d1482..f9052f4af7e732e3cbee2bd5e57799e7
            <div />
            <div data-slot="permission-footer-actions">
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
-index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7c44834e6 100644
+index 8f70ca67ae8da1499cbb31b50756947bd35d874f..5ac5b2eec6d62a1787b433eb0ebc8c2003c2e89c 100644
 --- a/packages/client/src/promise/generated/types.ts
 +++ b/packages/client/src/promise/generated/types.ts
-@@ -320,7 +320,34 @@ export type CommandInfo = { name: string; description?: string }
+@@ -320,7 +320,35 @@ export type CommandInfo = { name: string; description?: string }
  
  export type RpcOutput = { output?: any }
  
@@ -140,6 +140,7 @@ index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7
 +export type PermissionReply =
 +  | "once"
 +  | "always"
++  | "always_folder"
 +  | "reject"
 +  | "session_read"
 +  | "session_create"
@@ -168,7 +169,7 @@ index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7
  
  export type PtyID = string
  
-@@ -2857,6 +2884,7 @@ export type ConfigEntry =
+@@ -2857,6 +2885,7 @@ export type ConfigEntry =
            }
          }
          experimental?: {
@@ -176,7 +177,7 @@ index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7
            portable_shell_scanner?: boolean
            codemode_vm?: boolean
            all_flags?: boolean
-@@ -4698,8 +4726,35 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
+@@ -4698,8 +4727,36 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
  export type PermissionReplyInput = {
    readonly sessionID: string
    readonly requestID: string
@@ -185,6 +186,7 @@ index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7
 +  readonly decision:
 +    | "once"
 +    | "always"
++    | "always_folder"
 +    | "reject"
 +    | "session_read"
 +    | "session_create"

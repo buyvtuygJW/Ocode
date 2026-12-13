@@ -240,6 +240,11 @@ run_patch_tests() {
     echo "ERROR: client permission/inbox race regressions FAILED -- refusing to build"
     return 1
   fi
+  if [ ! -f packages/client/test/personalize-failed-owner.test.ts ] ||
+      ! (cd packages/client && bun test test/personalize-failed-owner.test.ts); then
+    echo "ERROR: managed service recovery regressions FAILED -- refusing to build"
+    return 1
+  fi
   if [ ! -f packages/tui/test/personalize-mini-permission.test.ts ] || [ ! -f packages/tui/test/personalize-permission-render.test.tsx ]; then
     echo "ERROR: mandatory rendered/Mini permission regression missing"
     return 1

@@ -1137,10 +1137,10 @@ index 0000000000000000000000000000000000000000..d3da95e10bd09fbd15b8986406a03e20
 +})
 diff --git a/.personalize/manifest.json b/.personalize/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..aeaffb8d6435b32bed352e7b60da3571186ffd5a
+index 0000000000000000000000000000000000000000..ebe92982f7e67909a917bacd20bce012d15b8057
 --- /dev/null
 +++ b/.personalize/manifest.json
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,31 @@
 +{
 +  "modules": [
 +    { "target": "packages/cli/src/index.ts", "before": ["packages/cli/src/personalize/bootstrap.ts"] },
@@ -1167,6 +1167,7 @@ index 0000000000000000000000000000000000000000..aeaffb8d6435b32bed352e7b60da3571
 +    { "target": "packages/tui/src/plugin/builtins.ts", "factory": "packages/tui/src/personalize/lifetime.ts", "exports": ["builtins"] },
 +    { "target": "packages/tui/src/context/client.tsx", "factory": "packages/tui/src/personalize/client.ts", "exports": ["ClientProvider"] },
 +    { "target": "packages/client/src/service-probe.ts", "factory": "packages/client/src/personalize/service-probe.ts", "exports": ["decide", "probeResult"] },
++    { "target": "packages/client/src/effect/service.ts", "factory": "packages/client/src/personalize/managed-service.ts", "exports": ["ensure", "Service"] },
 +    { "target": "packages/client/src/solid/connection.ts", "factory": "packages/client/src/personalize/connection.ts", "exports": ["createClientConnection"] },
 +    { "target": "packages/tui/src/logo.ts", "factory": "packages/tui/src/personalize/logo.ts", "exports": ["logo"] }
 +  ]
@@ -1466,20 +1467,35 @@ index 0000000000000000000000000000000000000000..552e669cfaa7a25bdecdb6630c9add91
 +}
 diff --git a/packages/client/src/personalize/service-probe.ts b/packages/client/src/personalize/service-probe.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..6ab1ae52a8fe43229e764da7febbc402514179e6
+index 0000000000000000000000000000000000000000..d7a4c03f3fd6f92240f7920d22507524b857683a
 --- /dev/null
 +++ b/packages/client/src/personalize/service-probe.ts
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,60 @@
 +import type { Info } from "../service"
 +import type { LocalService } from "../service-probe"
 +// The stock Promise client has no util/Effect dependency. This owned helper is
 +// Node-only and dependency-free; use its source without adding util's runtime.
 +import { isStarting } from "../../../util/src/personalize-startup-state"
 +
++// Preserve the exact responding generation for managed ensure. Never attach
++// the registration (which includes a credential) to a loggable Error.
++export const failedOwner = new WeakMap<Error, Info>()
++// Only the managed Effect resolver can confirm failures and coordinate a
++// reset. Do not change the independent Promise client's replacement policy.
++export const managedFailedBootFirst = Symbol("managed-failed-boot-first")
++
 +export function decorate(stock: typeof import("../service-probe")) {
 +  const decide: typeof stock.decide = (service, options) => {
 +    const state: unknown = service && typeof service === "object" ? Reflect.get(service, "state") : undefined
-+    return state === "waiting" || state === "retrying" ? { _tag: "wait" } : stock.decide(service, options)
++    if (state === "waiting" || state === "retrying") return { _tag: "wait" }
++    // A managed cold start asks for the current binary version, unlike a TUI
++    // reconnect. Don't let version mismatch turn a terminal 500 into immediate
++    // stop() (which would read the registration again, possibly a successor).
++    const guardedFailure = state === "failed" && service.compatible && managedFailedBootFirst in options
++    const decision = stock.decide(service, guardedFailure ? {} : options)
++    if (state === "failed" && service.compatible && decision._tag === "fail")
++      failedOwner.set(decision.error, service.info)
++    return decision
 +  }
 +  const probeResult = async (info: Info, timeout?: number): Promise<{
 +    service: LocalService | undefined
@@ -5967,10 +5983,10 @@ index 0000000000000000000000000000000000000000..cd9b4ef89975843eb2b549c361daea88
 +}
 diff --git a/packages/core/src/permission/session-grant.ts b/packages/core/src/permission/session-grant.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3269ee59e6a1feb1a693336eb56e6d3f42b6dc4
+index 0000000000000000000000000000000000000000..eccd6aecfc835678ac4b7d3802aa44c82ccee995
 --- /dev/null
 +++ b/packages/core/src/permission/session-grant.ts
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,193 @@
 +export * as SessionGrant from "./session-grant.js"
 +
 +import path from "node:path"
@@ -6050,13 +6066,33 @@ index 0000000000000000000000000000000000000000..e3269ee59e6a1feb1a693336eb56e6d3
 +  return filesystemFacts(input) !== undefined
 +}
 +/** A legacy local read is unambiguous. Legacy "edit" cannot distinguish C/U/D. */
-+export function projectAction(input: Input) {
++export function projectAction(input: Input, legacyFolder = false) {
 +  const facts = filesystemFacts(input)
 +  if (!facts) return
-+  if (input.action === "external_directory" && typeof input.metadata?.patchPair === "string" && facts.directories?.length === 1)
-+    return `__opencode_patch_folder_v1:${Buffer.from(JSON.stringify([facts.machine ?? null, facts.directories[0]])).toString("base64url")}`
++  if (input.action === "external_directory" && typeof input.metadata?.patchPair === "string" && facts.directories?.length === 1) {
++    const raw = facts.directories[0]!
++    const directory = legacyFolder || facts.machine ? raw : normalize(raw) || "/"
++    return `__opencode_patch_folder_v1:${Buffer.from(JSON.stringify([facts.machine ?? null, directory])).toString("base64url")}`
++  }
 +  if (input.action === "read" && !facts.machine) return "read"
 +  return `__opencode_crud_always_v1:${JSON.stringify([input.action, facts.machine ?? null, [...facts.operations].sort()])}`
++}
++// Save an exact parent, not a glob: the stock wildcard also matches path separators.
++// The server derives both the operation and the folder from its pending patch.
++export function patchFolderRule(input: RequestLike) {
++  if (input.action !== "edit" || input.metadata?.patchFolderApproval !== true ||
++    typeof input.metadata.patchPair !== "string" || input.metadata.required ||
++    input.resources.length !== 1 || input.save?.length !== 1 || input.save[0] !== input.resources[0]) return
++  const facts = filesystemFacts(input)
++  if (!facts || facts.machine !== undefined || facts.paths.length !== 1 ||
++    facts.directories?.length !== 1 || facts.operations.length !== 1) return
++  const operation = facts.operations[0]
++  if (operation !== "create" && operation !== "update") return
++  const file = facts.paths[0]!, directory = facts.directories[0]!
++  if (input.metadata.filepath !== file || input.metadata.parentDir !== directory ||
++    /[\0\r\n*?[\]{}]/.test(file) || !(path.posix.isAbsolute(file) || path.win32.isAbsolute(file)) ||
++    normalize(input.resources[0]!) !== normalize(file) || normalize(parent(file)) !== normalize(directory)) return
++  return { action: `__opencode_patch_files_v1:${operation}`, resources: [normalize(directory) || "/"] as const }
 +}
 +function matches(grant: Grant, target: string, recursiveRead: boolean, listing: boolean) {
 +  if (grant.scope === "parent-list")
@@ -6333,10 +6369,10 @@ index 0000000000000000000000000000000000000000..7fe8fab4f2fd4758fa7e1948f37ac9a1
 +}
 diff --git a/packages/core/src/personalize/patch-permission.ts b/packages/core/src/personalize/patch-permission.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..af5c2a0693b481416e48a25aec640e369157dddd
+index 0000000000000000000000000000000000000000..6d4ec3c847378667f92b45eaa16a0889a0d7d840
 --- /dev/null
 +++ b/packages/core/src/personalize/patch-permission.ts
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,103 @@
 +import { ToolFailure } from "@opencode/ai/effect"
 +import { PatchApproval } from "./permission-hook"
 +import { Effect } from "effect"
@@ -6401,12 +6437,13 @@ index 0000000000000000000000000000000000000000..af5c2a0693b481416e48a25aec640e36
 +      if (hunk.type === "update" || !exists) {
 +        const op = hunk.type === "add" ? "create" : "update"
 +        const preview = proposedPatch(target.resource, hunk)
++        const literal = !/[*?[\]{}]/.test(target.resource)
 +        const meta = filesystemMetadata([target], [op], undefined, {
 +          patchPair: randomUUID(), filepath: target.absolute, parentDir: ext.directory,
++          patchFolderApproval: literal,
 +          files: [preview], diff: preview.patch,
 +        })
 +        const common = { ...Permission.invocation(deps.context), metadata: meta }
-+        const literal = !/[*?[\]{}]/.test(target.resource)
 +        const boundary = { ...common, action: "external_directory", resources: [ext.resource],
 +          save: literal ? [ext.resource] : undefined }
 +        const mutation = { ...common, action: "edit", resources: [target.resource],
@@ -6441,10 +6478,10 @@ index 0000000000000000000000000000000000000000..af5c2a0693b481416e48a25aec640e36
 +}
 diff --git a/packages/core/src/personalize/permission-hook.ts b/packages/core/src/personalize/permission-hook.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..907541d2ce294457335e623800864c1bfd846e03
+index 0000000000000000000000000000000000000000..0786d62d9f2c466286d1268a709445de4ca5c90b
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-hook.ts
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,23 @@
 +import { Context } from "effect"
 +import type { Permission } from "../permission.js"
 +
@@ -6458,7 +6495,8 @@ index 0000000000000000000000000000000000000000..907541d2ce294457335e623800864c1b
 +  defaultValue: () => undefined,
 +})
 +
-+export const ProjectApprovalAction = Context.Reference<string | undefined>("@personalize/ProjectApprovalAction", {
++type ProjectApproval = string | { readonly action: string; readonly resources: readonly string[] }
++export const ProjectApprovalAction = Context.Reference<ProjectApproval | undefined>("@personalize/ProjectApprovalAction", {
 +  defaultValue: () => undefined,
 +})
 +
@@ -6469,10 +6507,10 @@ index 0000000000000000000000000000000000000000..907541d2ce294457335e623800864c1b
 +)
 diff --git a/packages/core/src/personalize/permission-node.ts b/packages/core/src/personalize/permission-node.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..e0385d8627c2ea0afe60f78f865be2e11a1eec1f
+index 0000000000000000000000000000000000000000..affcf6ebbcee87839ed26d06061e07b89a6c34bf
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-node.ts
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,60 @@
 +import type { Config } from "../config.js"
 +import type { Environment } from "../environment/index.js"
 +import type { Machines } from "../machine/machines.js"
@@ -6517,8 +6555,9 @@ index 0000000000000000000000000000000000000000..e0385d8627c2ea0afe60f78f865be2e1
 +    return input.layer.pipe(
 +      Layer.provide(Layer.succeed(PermissionSaved.Service, {
 +        ...saved,
-+        add: (value) => Effect.flatMap(ProjectApprovalAction, (action) =>
-+          saved.add(action === undefined ? value : { ...value, action })),
++        add: (value) => Effect.flatMap(ProjectApprovalAction, (approval) =>
++          saved.add(approval === undefined ? value :
++            typeof approval === "string" ? { ...value, action: approval } : { ...value, ...approval })),
 +      })),
 +      Layer.provide(Layer.succeed(PermissionBinding, binding)),
 +      Layer.flatMap((context) => Layer.effect(input.service, Effect.suspend(() => {
@@ -6534,10 +6573,10 @@ index 0000000000000000000000000000000000000000..e0385d8627c2ea0afe60f78f865be2e1
 +}
 diff --git a/packages/core/src/personalize/permission-policy.ts b/packages/core/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..071b45d1d54a2691283014a71957fc5aab622f4a
+index 0000000000000000000000000000000000000000..1d6c59d6bfc87b9f6c33cf1e2cf9d375df4de389
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-policy.ts
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,571 @@
 +import { createHash } from "node:crypto"
 +import path from "node:path"
 +import { eq } from "drizzle-orm"
@@ -6719,9 +6758,23 @@ index 0000000000000000000000000000000000000000..071b45d1d54a2691283014a71957fc5a
 +
 +function projectApproved(saved: PermissionPolicy.Policy, input: Input, options?: PermissionPolicy.EvaluateOptions) {
 +  const action = SessionGrant.projectAction(input)
-+  return action !== undefined && input.resources.length > 0 && input.resources.every((resource) => {
++  if (action === undefined || !input.resources.length) return false
++  return input.resources.every((resource) => {
 +    const rule = PermissionPolicy.evaluate(saved, action, resource, options)
-+    return rule.action === action && rule.effect === "allow"
++    if (rule.effect === "deny") return false
++    if (rule.action === action && rule.effect === "allow") return true
++    if (input.action === "external_directory") {
++      // Previously saved folder keys preserved the original Windows spelling.
++      const legacy = SessionGrant.projectAction(input, true)
++      if (!legacy || legacy === action) return false
++      const access = PermissionPolicy.evaluate(saved, legacy, resource, options)
++      return access.action === legacy && access.effect === "allow"
++    }
++    const folder = SessionGrant.patchFolderRule(input)
++    if (!folder) return false
++    const parent = folder.resources[0]
++    const grant = PermissionPolicy.evaluate(saved, folder.action, parent, options)
++    return grant.action === folder.action && grant.resource === parent && grant.effect === "allow"
 +  })
 +}
 +
@@ -7097,10 +7150,10 @@ index 0000000000000000000000000000000000000000..071b45d1d54a2691283014a71957fc5a
 +}
 diff --git a/packages/core/src/personalize/permission-runtime.ts b/packages/core/src/personalize/permission-runtime.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..596e2bb2679a354c0904d12492d6609f0b0bb3f4
+index 0000000000000000000000000000000000000000..f3c3ab50eea94adcf5094cdd052d3884adbf8392
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-runtime.ts
-@@ -0,0 +1,444 @@
+@@ -0,0 +1,453 @@
 +import { Deferred, Effect, Semaphore } from "effect"
 +import { readFacts, withFacts, type Facts } from "@opencode/schema/personalize/permission-policy"
 +import type { Reply as PolicyReply, InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
@@ -7501,15 +7554,24 @@ index 0000000000000000000000000000000000000000..596e2bb2679a354c0904d12492d6609f
 +      : exclusive(
 +    Effect.gen(function* () {
 +      if (closed) return yield* options.missingRequest(input.requestID)
-+      const plan = yield* policy.reply(input.requestID, input.reply, callbacks)
++      const folder = input.reply === "always_folder"
++      const decision = folder ? "always" as const : input.reply
++      const plan = yield* policy.reply(input.requestID, decision, callbacks)
 +      if (plan.type !== "delegate") return
-+      const stock = original.reply(input).pipe(Effect.provideService(CurrentPermission, undefined))
-+      if (input.reply !== "once" && input.reply !== "always") return yield* stock
++      const stock = original.reply({ ...input, reply: decision }).pipe(Effect.provideService(CurrentPermission, undefined))
++      if (decision !== "once" && decision !== "always") return yield* stock
 +      const item = yield* callbacks.get(input.requestID)
 +      if (!item) return yield* options.missingRequest(input.requestID)
 +      const current = yield* reevaluate(item, false)
-+      if (input.reply === "always" && current.effect !== "deny" && item.request.save?.length && "save" in current && current.save && !("required" in current && current.required))
-+        return yield* stock.pipe(Effect.provideService(ProjectApprovalAction, SessionGrant.projectAction(item.request)))
++      if (decision === "always" && current.effect !== "deny") {
++        const canSave = item.request.save?.length && "save" in current && current.save && !("required" in current && current.required)
++        if (folder) {
++          const rule = SessionGrant.patchFolderRule(item.request)
++          if (!canSave || !rule) return yield* options.invalidPolicy("Folder approval requires a saveable local patch.")
++          return yield* stock.pipe(Effect.provideService(ProjectApprovalAction, rule))
++        }
++        if (canSave) return yield* stock.pipe(Effect.provideService(ProjectApprovalAction, SessionGrant.projectAction(item.request)))
++      }
 +      const effect = current.effect === "deny" ? "deny" as const : "allow" as const
 +      yield* callbacks.batch([{ pending: item, effect }], (guard) => Effect.gen(function* () {
 +        const result = yield* reevaluate(item, false)
@@ -7773,10 +7835,10 @@ index 0000000000000000000000000000000000000000..d46b2b02dd42614d7a7c6a920c332fc1
 +})
 diff --git a/packages/core/test/permission/personalize.integration.test.ts b/packages/core/test/permission/personalize.integration.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..1241c6259b837ffe1cea498063f0db19612607c8
+index 0000000000000000000000000000000000000000..7f81916180870ed438ee705c94754d3d14b85ef8
 --- /dev/null
 +++ b/packages/core/test/permission/personalize.integration.test.ts
-@@ -0,0 +1,1421 @@
+@@ -0,0 +1,1484 @@
 +import { expect, test } from "bun:test"
 +import { existsSync } from "node:fs"
 +import path from "node:path"
@@ -8019,6 +8081,69 @@ index 0000000000000000000000000000000000000000..1241c6259b837ffe1cea498063f0db19
 +    expect(yield* first.service.allows(assertion(mutation))).toBe(remember !== "folder")
 +    expect(yield* first.service.allows(assertion({ ...mutation, operations: ["delete"] }))).toBe(false)
 +    expect(yield* first.service.allows(assertion({ ...boundary, paths: ["/outside/nested/notes"], directories: ["/outside/nested"], resources: ["/outside/nested/*"] }))).toBe(false)
++  }),
++)
++
++for (const operation of ["create", "update"] as const)
++it.effect(`folder Always: ${operation} covers another direct file, with separate outside access`, () =>
++  Effect.gen(function* () {
++    yield* setup()
++    const folder = "D:\\fixture\\package\\tests"
++    const patch = (parentDir: string, name: string, op: "create" | "update" = operation) => {
++      const filepath = `${parentDir}\\${name}`
++      const file = filepath.replaceAll("\\", "/")
++      const outside = `${parentDir.replaceAll("\\", "/")}/*`
++      const common = { operations: [op], paths: [filepath], directories: [parentDir],
++        metadata: { patchPair: Permission.ID.create(), patchFolderApproval: true, filepath, parentDir } }
++      return {
++        boundary: { ...common, action: "external_directory", resources: [outside], save: [outside] },
++        mutation: { ...common, action: "edit", resources: [file], save: [file] },
++      }
++    }
++    const first = patch(folder, "core.rs")
++    const dir = yield* waitForRequest(first.boundary)
++    const file = yield* waitForRequest(first.mutation)
++    const next = patch(folder.replaceAll("\\", "/"), "other.rs")
++    const allows = (input: Assertion) => dir.service.allows(assertion(input))
++    yield* dir.service.reply({ requestID: file.request.id, reply: "always_folder" })
++    yield* Fiber.join(file.fiber)
++    expect(dir.fiber.pollUnsafe()).toBeUndefined()
++    expect(yield* allows(next.boundary)).toBe(false)
++    yield* dir.service.reply({ requestID: dir.request.id, reply: "always" })
++    yield* Fiber.join(dir.fiber)
++    expect(yield* allows(next.boundary)).toBe(true)
++    expect(yield* allows(next.mutation)).toBe(true)
++    const subsequent = Session.ID.make("ses_folder_reopen")
++    yield* setup([], subsequent)
++    expect(yield* allows({ ...next.boundary, sessionID: subsequent })).toBe(true)
++    expect(yield* allows({ ...next.mutation, sessionID: subsequent })).toBe(true)
++    expect(yield* allows(patch(folder, "other.rs", operation === "create" ? "update" : "create").mutation)).toBe(false)
++    for (const parent of [folder + "\\nested", folder + "-other", "D:\\fixture\\package\\src"]) {
++      const other = patch(parent, "other.rs")
++      expect(yield* allows(other.boundary)).toBe(false)
++      expect(yield* allows(other.mutation)).toBe(false)
++    }
++    expect(yield* allows({ ...next.mutation, metadata: { ...next.mutation.metadata, required: true } })).toBe(false)
++    yield* setRules([{ action: "edit", resource: "*", effect: "deny" }])
++    expect(yield* allows(next.mutation)).toBe(false)
++  }),
++)
++
++it.effect("a folder reply cannot widen a plain edit or trust a mismatched parent", () =>
++  Effect.gen(function* () {
++    yield* setup()
++    const filepath = "/outside/pkg/file"
++    for (const metadata of [{}, { patchPair: "bad", patchFolderApproval: true, filepath, parentDir: "/outside" }]) {
++      const input = { action: "edit", operations: ["create"] as const, paths: [filepath],
++        directories: ["/outside/pkg"], metadata, resources: [filepath], save: [filepath] }
++      const item = yield* waitForRequest(input)
++      const attempt = yield* Effect.exit(item.service.reply({ requestID: item.request.id, reply: "always_folder" }))
++      expect(Exit.isFailure(attempt)).toBe(true)
++      expect(item.fiber.pollUnsafe()).toBeUndefined()
++      yield* item.service.reply({ requestID: item.request.id, reply: "once" })
++      yield* Fiber.join(item.fiber)
++      expect(yield* item.service.allows(assertion(input))).toBe(false)
++    }
 +  }),
 +)
 +
@@ -9701,7 +9826,7 @@ index 0000000000000000000000000000000000000000..6afef860f75298f62c1229b4d3509691
 +}
 diff --git a/packages/schema/src/personalize/permission-contract.ts b/packages/schema/src/personalize/permission-contract.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..52ee782d3f3e92fb295e375eef38b241448b07e4
+index 0000000000000000000000000000000000000000..6b90fec09a0d214733fc204200fcf6a3b9cc0183
 --- /dev/null
 +++ b/packages/schema/src/personalize/permission-contract.ts
 @@ -0,0 +1,55 @@
@@ -9754,7 +9879,7 @@ index 0000000000000000000000000000000000000000..52ee782d3f3e92fb295e375eef38b241
 +
 +export const Reply = Schema.Union([
 +  Schema.Literals([
-+    "once", "always", "reject",
++    "once", "always", "always_folder", "reject",
 +    "session_read", "session_create", "session_update", "session_delete", "session_crud",
 +  ]),
 +  SessionPolicy, CompactPolicy, StructuredPolicy,
@@ -11003,16 +11128,15 @@ index 0000000000000000000000000000000000000000..41ef2c806a00b84bec9048603b654d6b
 +})
 diff --git a/packages/tui/test/personalize-permission-render.test.tsx b/packages/tui/test/personalize-permission-render.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..45cff14cbd64306c6501feb8809401c3d02db94d
+index 0000000000000000000000000000000000000000..49f2a0b6f1544952ea32100ff392e4e643644452
 --- /dev/null
 +++ b/packages/tui/test/personalize-permission-render.test.tsx
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,481 @@
 +/** @jsxImportSource @opentui/solid */
 +import { expect, test } from "bun:test"
 +import { testRender } from "@opentui/solid"
 +import { createSignal } from "solid-js"
-+import type { PermissionRequest } from "@opencode/client"
-+import type { PermissionReply } from "@opencode/schema/personalize/permission-controller"
++import type { PermissionRequest, PermissionReplyInput as PermissionReply } from "@opencode/client"
 +import { withFacts } from "@opencode/schema/personalize/permission-policy"
 +import { ConfigProvider } from "../src/config"
 +import { ClientProvider } from "../src/context/client"
@@ -11111,6 +11235,87 @@ index 0000000000000000000000000000000000000000..45cff14cbd64306c6501feb8809401c3
 +    app.renderer.currentFocusedEditor?.blur()
 +    app.renderer.destroy()
 +  } }
++}
++
++test("full: multiline external patch keeps the heading, both decisions and controls outside the diff", async () => {
++  await using state = await tmpdir()
++  const parentDir = "D:\\fixture\\outside\\project\\library\\utilities\\package"
++  const filepath = parentDir + "\\__init__.py"
++  const patch = [`Index: ${filepath}`, "=".repeat(67), `--- ${filepath}`, `+++ ${filepath}`, "@@ -0,0 +1,16 @@",
++    ...Array.from({ length: 16 }, (_, i) => `+item_${i + 1} = ${i + 1}`)]
++  const metadata = { patchPair: "multiline", patchFolderApproval: true, parentDir, filepath, diff: patch.join("\n"),
++    "opencode.permission.v1": { paths: [filepath], directories: [parentDir], operations: ["create"] } }
++  const base = { sessionID: "ses_preview", metadata }
++  const view = await mount("full", state.path, [
++    { ...base, id: "per_dir", action: "external_directory", resources: [parentDir+"/*"], save: [parentDir+"/*"] },
++    { ...base, id: "per_file", action: "edit", resources: [filepath], save: [filepath] },
++  ])
++  try {
++    const check = async (marker: string) => {
++      const screen = await view.frame()
++      const rows = screen.split("\n")
++      const positions = ["Proposed create outside workspace", "Outside access:", "create: ", "[1] Allow both once", marker, "Deny"]
++        .map(label => rows.findIndex(row => row.includes(label)))
++      expect(positions.every((y, i) => y >= 0 && (!i || y > positions[i - 1]!)), screen).toBe(true)
++      for (const [y, row] of rows.entries()) {
++        if (/Index:|={10}|--- |\+\+\+ |@@ |\+item_/.test(row))
++          expect(y > positions[3]! && y < positions[5]!, screen).toBe(true)
++      }
++      return positions[4]!
++    }
++    const y = await check("Index:")
++    expect(await view.frame()).toContain("Always create in folder")
++    for (let i = 0; i < 24; i++) await view.app.mockMouse.scroll(10, y, "down")
++    await check("+item_16 = 16")
++    view.app.resize(72, 24)
++    await view.frame()
++    view.app.mockInput.pressArrow("down")
++    const narrow = await check("Index:")
++    for (let i = 0; i < 32; i++) await view.app.mockMouse.scroll(10, narrow, "down")
++    await check("+item_16 = 16")
++    view.app.resize(112, 30)
++    await view.frame()
++    view.app.mockInput.pressArrow("up")
++    await check("Index:")
++    expect(view.sent).toEqual([])
++  } finally { view.close() }
++})
++
++for (const mode of ["both", "access-remembered", "required"] as const) {
++  test(`full: folder Always for a paired create (${mode})`, async () => {
++    await using state = await tmpdir()
++    const parentDir = "D:\\fixture\\package\\tests"
++    const filepath = parentDir + "\\core.rs"
++    const metadata = { patchPair: `folder-${mode}`, patchFolderApproval: true, filepath, parentDir, diff: "+fn example() {}",
++      "opencode.permission.v1": { paths: [filepath], directories: [parentDir], operations: ["create"] } }
++    const sessionID = "ses_folder"
++    const outside = { sessionID, metadata, id: "per_dir", action: "external_directory", resources: [parentDir+"/*"], save: [parentDir+"/*"] }
++    const file = { sessionID, metadata: { ...metadata, required: mode === "required" }, id: "per_file",
++      action: "edit", resources: [filepath], save: [filepath] }
++    const view = await mount("full", state.path, mode === "access-remembered" ? [file] : [outside, file])
++    try {
++      const screen = await view.frame()
++      if (mode === "required") {
++        expect(screen).not.toContain("Always create in folder")
++        expect(view.sent).toEqual([])
++        return
++      }
++      expect(screen).toContain("Always create in folder")
++      view.app.mockInput.pressArrow("right")
++      await view.frame()
++      expect(view.sent).toEqual([])
++      await view.enter()
++      expect(view.sent.map(r => [r.requestID, r.decision])).toEqual([["per_file", "always_folder"]])
++      view.pending[0]!.resolve()
++      await view.frame()
++      expect(view.sent.map(r => [r.requestID, r.decision])).toEqual(mode === "both"
++        ? [["per_file", "always_folder"], ["per_dir", "always"]] : [["per_file", "always_folder"]])
++    } finally {
++      for (const p of view.pending) p.resolve()
++      await view.frame()
++      view.close()
++    }
++  })
 +}
 +
 +for (const mode of ["shortcut", "mixed", "cancel", "custom", "file-only"] as const) {
@@ -14362,12 +14567,12 @@ index 0000000000000000000000000000000000000000..acf1fd60864a93c1774bdc43a4ae19c1
 +}
 diff --git a/packages/tui/src/personalize/paired-patch-question.tsx b/packages/tui/src/personalize/paired-patch-question.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..e4a7555e4c7ca7dfc5c2167d1ff51177d4235063
+index 0000000000000000000000000000000000000000..460951db26793bbd23de1e34db719da6626d8701
 --- /dev/null
 +++ b/packages/tui/src/personalize/paired-patch-question.tsx
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,150 @@
 +/** @jsxImportSource @opentui/solid */
-+import { createMemo, createSignal, For, Show, type JSX } from "solid-js"
++import { createMemo, createSignal, For, Index, Show, type JSX } from "solid-js"
 +import type { PermissionRequest } from "@opencode/client"
 +import type { PermissionReply } from "@opencode/schema/personalize/permission-controller"
 +import { choices, policyError, readFacts } from "@opencode/schema/personalize/permission-policy"
@@ -14377,6 +14582,7 @@ index 0000000000000000000000000000000000000000..e4a7555e4c7ca7dfc5c2167d1ff51177
 +
 +type Row = "outside" | "file"
 +type Decision = PermissionReply["decision"]
++type PatchReply = Omit<PermissionReply, "decision"> & { decision: Decision | "always_folder" }
 +// The first reply can unmount this prompt before the second HTTP call returns.
 +// Keep duplicate-submit protection across that handoff, keyed by invocation.
 +const [sending, setSending] = createSignal<ReadonlySet<string>>(new Set())
@@ -14384,7 +14590,7 @@ index 0000000000000000000000000000000000000000..e4a7555e4c7ca7dfc5c2167d1ff51177
 +export function PairedPatchQuestion(props: {
 +  request: PermissionRequest
 +  pending: () => readonly PermissionRequest[]
-+  send: (reply: PermissionReply) => Promise<unknown>
++  send: (reply: PatchReply) => Promise<unknown>
 +  report: (error: unknown) => void
 +  Question: typeof SessionQuestion
 +  PolicyInput: (props: { request: PermissionRequest; busy: boolean; onConfirm: (s: string) => void; onCancel: () => void }) => JSX.Element
@@ -14407,17 +14613,31 @@ index 0000000000000000000000000000000000000000..e4a7555e4c7ca7dfc5c2167d1ff51177
 +  const [error, setError] = createSignal("")
 +  const busy = () => sending().has(token())
 +  const operation = () => readFacts(props.request)?.operations[0] ?? "edit"
++  const lines = createMemo(() => String(props.request.metadata?.diff ?? "").split(/\r?\n/))
 +  const req = () => rows()[current()]!
 +  const both = () => !!(rows().outside && rows().file)
-+  const opts = () => Object.fromEntries(choices(req()).map(key => [key, key === "policy" ? "Custom CRUD…"
-+    : key === "always" ? `Always · ${current() === "outside" ? "folder" : "file"} / project`
-+    : key === "reject" ? "Deny" : "Once"]))
++  const canRememberFolder = () => {
++    const { outside, file } = rows()
++    return !!file && (!outside || current() === "outside") &&
++      file.metadata?.patchFolderApproval === true && choices(file).includes("always") &&
++      (!outside || choices(outside).includes("always")) && !selected().file && !selected().outside
++  }
++  const opts = () => {
++    const options: Record<string, string> = {}
++    for (const key of choices(req())) {
++      options[key] = key === "policy" ? (canRememberFolder() ? "Custom" : "Custom CRUD…")
++        : key === "always" ? (current() === "outside" ? "Remember access only" : "Always file")
++        : key === "reject" ? "Deny" : "Once"
++      if (key === "once" && canRememberFolder()) options.always_folder = `Always ${operation()} in folder`
++    }
++    return options
++  }
 +  const describe = (row: Row) => {
 +    const pick = selected()[row]
 +    return pick?.id === rows()[row]?.id && pick ? `✓ ${typeof pick.decision === "object" ? pick.decision.policy : pick.decision}` : ""
 +  }
 +
-+  async function send(items: readonly [PermissionRequest, Decision][]) {
++  async function send(items: readonly [PermissionRequest, PatchReply["decision"]][]) {
 +    if (busy()) return
 +    const t = token()
 +    setSending(old => new Set([...old, t]))
@@ -14450,6 +14670,13 @@ index 0000000000000000000000000000000000000000..e4a7555e4c7ca7dfc5c2167d1ff51177
 +    if (!both() || busy() || policy()) return
 +    void send([[rows().file!, "once"], [rows().outside!, "once"]])
 +  }
++  function rememberFolder() {
++    if (!canRememberFolder() || busy() || policy()) return
++    const { file, outside } = rows()
++    if (!file) return
++    // Capture both IDs before the first response can unmount the prompt.
++    void send(outside ? [[file, "always_folder"], [outside, "always"]] : [[file, "always_folder"]])
++  }
 +  const switchRow = () => { if (both() && !busy()) setFocus(current() === "outside" ? "file" : "outside") }
 +  Keymap.createLayer(() => ({ mode: "base", enabled: !policy() && both() && !busy(), commands: [
 +    { bind: "1", title: "Allow both once", run: once },
@@ -14467,21 +14694,28 @@ index 0000000000000000000000000000000000000000..e4a7555e4c7ca7dfc5c2167d1ff51177
 +  </box>}>
 +    <Show when={current() + ":" + Object.keys(opts()).join(",")} keyed>{(_row) =>
 +      <props.Question title="External patch permission" instance={props.request.id} options={opts()} escapeKey="reject" fullscreen
-+        header={<box>
++        header={<box flexDirection="column" flexShrink={0}>
 +          <text fg={theme.text.feedback.warning.base}>Proposed {operation()} outside workspace</text>
 +          <For each={["outside", "file"] as const}>{row => <Show when={rows()[row]}>
-+            <text fg={current() === row ? theme.text.base : theme.text.muted} onMouseUp={() => setFocus(row)}>
++            <text flexShrink={0} wrapMode="char" fg={current() === row ? theme.text.base : theme.text.muted} onMouseUp={() => setFocus(row)}>
 +              {current() === row ? "› " : "  "}{row === "outside" ? "Outside access: " + props.request.metadata?.parentDir
-+                : operation() + ": " + props.request.metadata?.filepath} {describe(row)}
++                : operation() + ": " + props.request.metadata?.filepath}{describe(row) ? " " + describe(row) : ""}
 +            </text>
 +          </Show>}</For>
 +          <Show when={both()}><text fg={theme.text.base} onMouseUp={once}>[1] Allow both once   ↑↓ row · ←→ option · Enter pick</text></Show>
 +          <Show when={error()}><text fg={theme.text.feedback.error.base}>{error()}</text></Show>
 +        </box>}
-+        body={<scrollbox flexGrow={1}><text fg={theme.text.base}>{String(props.request.metadata?.diff ?? "")}</text></scrollbox>}
++        body={<box flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden">
++          <scrollbox flexGrow={1} flexShrink={1} minHeight={0} scrollX={false}>
++            <Index each={lines()}>{line =>
++              <text flexShrink={0} minHeight={1} wrapMode="char" fg={theme.text.base}>{line() || " "}</text>
++            }</Index>
++          </scrollbox>
++        </box>}
 +        onSelect={key => {
 +          if (busy()) return
-+          if (key === "policy") setPolicy(true)
++          if (key === "always_folder") rememberFolder()
++          else if (key === "policy") setPolicy(true)
 +          else if (key === "once" || key === "always" || key === "reject") pick(key)
 +        }} />
 +    }</Show>
@@ -14544,6 +14778,199 @@ index 0000000000000000000000000000000000000000..d79f845e5a9d2c7a87cecc324b94e990
 +  expect((await prompt("follow up")).stopReason).toBe("end_turn")
 +  await acp.waitForMessage(m => m.method === "session/update" && JSON.stringify(m.params).includes("still usable"), "follow-up")
 +}, 60_000)
+diff --git a/packages/client/src/personalize/managed-service.ts b/packages/client/src/personalize/managed-service.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..608f38cfc0a358c3e73777ab269fd73468828919
+--- /dev/null
++++ b/packages/client/src/personalize/managed-service.ts
+@@ -0,0 +1,27 @@
++import { Effect } from "effect"
++import { fallback } from "../service-probe"
++import { ensureTiming, withEnsureTiming } from "../service-timing"
++import { failedOwner, managedFailedBootFirst } from "./service-probe"
++import { recoverFailedOwner } from "./recover-failed-owner"
++
++export function decorate(stock: typeof import("../effect/service")) {
++  // Both initial managed resolution and an existing TUI's reconnect call this
++  // ensure. Explicit remote connections, discovery and standalone do not.
++  const ensure: typeof stock.ensure = (input = {}) => {
++    // Keep the original version gate on the replacement, and keep test timing
++    // overrides (keyed by options identity). Never mark caller-owned options.
++    const options = input.version === undefined ? input :
++      withEnsureTiming({ ...input, [managedFailedBootFirst]: true }, ensureTiming(input))
++    return stock.ensure(options).pipe(
++      Effect.catch((error) => {
++        const owner = error instanceof Error ? failedOwner.get(error) : undefined
++        if (!owner) return Effect.fail(error)
++        return Effect.tryPromise({
++          try: (signal) => recoverFailedOwner(options.file ?? fallback(), owner, signal),
++          catch: (cause) => cause instanceof Error ? cause : new Error("Failed service recovery", { cause }),
++        }).pipe(Effect.flatMap((retry) => retry ? stock.ensure(options) : Effect.fail(error)))
++      }),
++    )
++  }
++  return { ensure, Service: { ...stock.Service, ensure } }
++}
+diff --git a/packages/client/src/personalize/recover-failed-owner.ts b/packages/client/src/personalize/recover-failed-owner.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6cbfbce2471d9d4cf44e918d1a3da3e52046c78
+--- /dev/null
++++ b/packages/client/src/personalize/recover-failed-owner.ts
+@@ -0,0 +1,72 @@
++import { readFileSync, renameSync, writeFileSync } from "node:fs"
++import { join } from "node:path"
++import { setTimeout as sleep } from "node:timers/promises"
++import type { Info } from "../service"
++import { acquireBootLock } from "../../../util/src/personalize-boot-lock"
++
++const cooldownMs = 60_000
++
++// A fresh ensure after this function gets a fresh contender pool, command,
++// environment and endpoint resolution, exactly as at window startup.
++export async function recoverFailedOwner(file: string, owner: Info, signal: AbortSignal) {
++  const url = new URL(owner.url)
++  if (url.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname) ||
++      !owner.password || !owner.id || !owner.version || !Number.isSafeInteger(owner.pid) ||
++      owner.pid <= 1 || owner.pid === process.pid) return false
++  const stillRegistered = () => {
++    try {
++      const r = JSON.parse(readFileSync(file, "utf8"))
++      return r.id === owner.id && r.pid === owner.pid && r.url === owner.url &&
++        r.version === owner.version && r.password === owner.password
++    } catch { return false }
++  }
++  const confirmed = async () => {
++    if (!stillRegistered()) return false
++    try {
++      const response = await fetch(new URL("/api/info", url), {
++        headers: { authorization: "Basic " + Buffer.from("opencode:" + owner.password).toString("base64") },
++        redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
++      })
++      if (response.status !== 500) { await response.body?.cancel(); return false }
++      const body = await response.json()
++      return body?.pid === owner.pid && body.version === owner.version && stillRegistered()
++    } catch { signal.throwIfAborted(); return false }
++  }
++  // The caller saw failure #1. Neither a timeout, a 503, nor a successor
++  // inherits that strike. In those cases restart discovery, not the process.
++  await sleep(1000, undefined, { signal })
++  if (!await confirmed()) return true
++  await sleep(1000, undefined, { signal })
++  const directory = file + ".recovery"
++  const lock = await acquireBootLock("reset", { directory, signal, timeoutMs: 10_000 })
++  try {
++    if (!await confirmed()) return true
++    // Shared across windows AND launcher process exits. Do not keep killing
++    // successive generations if the backing store itself is still unavailable.
++    const stamp = join(directory, "last-reset")
++    let last = 0
++    try { last = Number(readFileSync(stamp, "utf8")) }
++    catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e }
++    const now = Date.now()
++    if (last <= now && now - last < cooldownMs) return false
++    writeFileSync(stamp + ".tmp", String(now), { mode: 0o600 })
++    renameSync(stamp + ".tmp", stamp)
++    signal.throwIfAborted()
++    if (!stillRegistered()) return true
++    try { process.kill(owner.pid, "SIGTERM") }
++    catch (e) { if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e }
++    console.warn(`Reset failed background service PID ${owner.pid} after three confirmed boot failures; relaunching`)
++    // Sending SIGTERM is not a completed handoff. A second resolver (or the
++    // fresh ensure below) can still see this owner's terminal HTTP 500 while
++    // it drains. Keep resetters serialized for a bounded, cancellable grace
++    // period. A changed registration needs no wait. Signal 0 only checks
++    // liveness; never escalate against a PID observed before a wait.
++    const deadline = performance.now() + 5000
++    while (stillRegistered() && performance.now() < deadline) {
++      try { process.kill(owner.pid, 0) }
++      catch { break }
++      await sleep(75, undefined, { signal })
++    }
++    return true
++  } finally { lock.release() }
++}
+diff --git a/packages/client/test/personalize-failed-owner.test.ts b/packages/client/test/personalize-failed-owner.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3cefbdda22cecbdf1f867055f10896eb9fb78cf7
+--- /dev/null
++++ b/packages/client/test/personalize-failed-owner.test.ts
+@@ -0,0 +1,76 @@
++import { expect, test } from "bun:test"
++import { mkdtemp, readFile, rm } from "node:fs/promises"
++import { tmpdir } from "node:os"
++import { join } from "node:path"
++import { setTimeout as sleep } from "node:timers/promises"
++import { recoverFailedOwner } from "../src/personalize/recover-failed-owner"
++import * as stock from "../src/service-probe"
++import { decorate, failedOwner, managedFailedBootFirst } from "../src/personalize/service-probe"
++import type { Info } from "../src/service"
++
++test("version-checked managed startup guards failed owners, not ready upgrades or ordinary clients", () => {
++  const info = { id:"test", pid:123, url:"http://127.0.0.1:1", version:"older" }
++  const failed = { info, endpoint:{url:info.url}, version:info.version, state:"failed" as const, compatible:true }
++  const version = { version:"new" }, managed = { ...version, [managedFailedBootFirst]:true }
++  const { decide } = decorate(stock)
++  const guarded = decide(failed,managed)
++  if (guarded._tag !== "fail") throw new Error("failed upgrade bypassed confirmation")
++  expect(failedOwner.get(guarded.error)).toBe(info)
++  expect(decide(failed,version)).toEqual(stock.decide(failed,version))
++  expect(decide({...failed,state:"ready"},managed)).toEqual({_tag:"replace",pty:"handoff"})
++  expect(decide({...failed,state:"waiting"},managed)).toEqual({_tag:"wait"})
++})
++
++for (const transition of ["starting", "ready", "replaced", ...(process.platform === "win32" ? [] : ["draining"])]) {
++  const draining = transition === "draining"
++  test(draining ? "reset waits for a signalled failed owner to release its listener" :
++    `failed-owner reset is withdrawn if generation is ${transition} at the third probe`, async () => {
++    const root = await mkdtemp(join(tmpdir(), "failed-owner-"))
++    const file = join(root, "service.json")
++    // A throwaway process owns both the loopback listener and the PID; test
++    // failures can never send a signal to a service outside this fixture.
++    const child = Bun.spawn([process.execPath, "-e", `
++      const { writeFileSync } = require("node:fs")
++      const file = process.env.FILE
++      let count = 0, reg
++      if (process.env.TRANSITION === "draining") process.once("SIGTERM", () => setTimeout(() => process.exit(0), 600))
++      const publish = () => writeFileSync(file, JSON.stringify(reg))
++      const server = Bun.serve({ hostname:"127.0.0.1", port:0, fetch(req) {
++        if (req.headers.get("authorization") !== "Basic "+Buffer.from("opencode:"+reg.password).toString("base64"))
++          return new Response(null, {status:401})
++        const last = ++count === 3
++        if (last && process.env.TRANSITION === "replaced") { reg.id = crypto.randomUUID(); publish() }
++        return Response.json({pid:reg.pid,version:reg.version},{status:
++          last && process.env.TRANSITION === "ready" ? 200 :
++          last && process.env.TRANSITION === "starting" ? 503 : 500})
++      }})
++      reg = {pid:process.pid,version:"test",url:server.url.origin,id:crypto.randomUUID(),password:crypto.randomUUID()}
++      publish()
++    `], { env: { ...process.env, FILE: file, TRANSITION: transition }, stdout: "ignore", stderr: "ignore" })
++    try {
++      let owner: Info | undefined
++      for (let i = 0; !owner && i < 100; i++) {
++        owner = await readFile(file,"utf8").then(x => JSON.parse(x)).catch(() => undefined)
++        if (!owner) await sleep(20)
++      }
++      if (!owner) throw new Error("fixture did not register")
++      expect(owner.pid).toBe(child.pid)
++      const { service } = await stock.probeResult(owner)
++      if (!service) throw new Error("fixture did not answer")
++      const decision = decorate(stock).decide(service, {})
++      if (decision._tag !== "fail") throw new Error("expected failed boot")
++      expect(failedOwner.get(decision.error)).toBe(owner)
++      expect(await recoverFailedOwner(file, owner, new AbortController().signal)).toBe(true)
++      if (draining) {
++        // A new stock.ensure here would otherwise immediately rediscover the
++        // old PID and fail against it, even though SIGTERM was successful.
++        expect((await stock.probeResult(owner)).service?.state).not.toBe("failed")
++      } else expect(child.exitCode).toBe(null)
++      expect(await Bun.file(join(file + ".recovery", "last-reset")).exists()).toBe(draining)
++    } finally {
++      if (child.exitCode === null) child.kill("SIGKILL")
++      await child.exited
++      await rm(root, { recursive: true, force: true })
++    }
++  }, 10000)
++}
 diff --git a/packages/app/src/session/requests/permission-machine.node.test.mjs b/packages/app/src/session/requests/permission-machine.node.test.mjs
 new file mode 100644
 index 0000000000000000000000000000000000000000..415857d118d89c15b3f8319b28782ba2587228eb
@@ -14675,10 +15102,10 @@ index 12a909421791693cf85f74cef75978050f3d1482..f9052f4af7e732e3cbee2bd5e57799e7
            <div />
            <div data-slot="permission-footer-actions">
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
-index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7c44834e6 100644
+index 8f70ca67ae8da1499cbb31b50756947bd35d874f..5ac5b2eec6d62a1787b433eb0ebc8c2003c2e89c 100644
 --- a/packages/client/src/promise/generated/types.ts
 +++ b/packages/client/src/promise/generated/types.ts
-@@ -320,7 +320,34 @@ export type CommandInfo = { name: string; description?: string }
+@@ -320,7 +320,35 @@ export type CommandInfo = { name: string; description?: string }
  
  export type RpcOutput = { output?: any }
  
@@ -14686,6 +15113,7 @@ index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7
 +export type PermissionReply =
 +  | "once"
 +  | "always"
++  | "always_folder"
 +  | "reject"
 +  | "session_read"
 +  | "session_create"
@@ -14714,7 +15142,7 @@ index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7
  
  export type PtyID = string
  
-@@ -2857,6 +2884,7 @@ export type ConfigEntry =
+@@ -2857,6 +2885,7 @@ export type ConfigEntry =
            }
          }
          experimental?: {
@@ -14722,7 +15150,7 @@ index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7
            portable_shell_scanner?: boolean
            codemode_vm?: boolean
            all_flags?: boolean
-@@ -4698,8 +4726,35 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
+@@ -4698,8 +4727,36 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
  export type PermissionReplyInput = {
    readonly sessionID: string
    readonly requestID: string
@@ -14731,6 +15159,7 @@ index 8f70ca67ae8da1499cbb31b50756947bd35d874f..14c18fd07142592074fb0ad47109eda7
 +  readonly decision:
 +    | "once"
 +    | "always"
++    | "always_folder"
 +    | "reject"
 +    | "session_read"
 +    | "session_create"
