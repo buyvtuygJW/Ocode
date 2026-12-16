@@ -43,10 +43,10 @@ index 000000000..33bca818e
 +}
 diff --git a/packages/core/src/plugin/personalize.ts b/packages/core/src/plugin/personalize.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f040b9801c9fa89dcfd82b2057a340d7851762c0
+index 0000000000000000000000000000000000000000..0140086a8a4cf1f39c82e143e2eec0a8efbbcdda
 --- /dev/null
 +++ b/packages/core/src/plugin/personalize.ts
-@@ -0,0 +1,1038 @@
+@@ -0,0 +1,1033 @@
 +export * as PersonalizePlugin from "./personalize.js"
 +
 +// ============================================================================
@@ -297,12 +297,9 @@ index 0000000000000000000000000000000000000000..f040b9801c9fa89dcfd82b2057a340d7
 +  "compare, debate, moa, router, consensus, arena. action=list_modes returns the complete catalog, " +
 +  "aliases and examples without a model call. Repeated models are separate reviewers. " +
 +  "Default reviewers/judge are text-only; reviewer_agent/judge_agent enable real tool-using " +
-+  "subagents with required-tool preflight. Text reviews are not executed tests.\n\nMembers come from council.json — a " +
-+  'per-project ".opencode/council.json" overrides the global config dir. Resolution: the inline ' +
-+  "`members` argument, else the per-project file (entries with " +
-+  'an empty "model" are skipped), else the global file.\n\nIf nothing is configured, the tool ' +
-+  "seeds the global council.json with your current model and prints its path. A council needs at " +
-+  "least two models; with one, use the normal task/subagent flow.\n"
++  "subagents with required-tool preflight. Text reviews are not executed tests.\n\n" +
++  "Pass requested reviewers in `members` using the live model catalog. Otherwise the tool loads " +
++  "project or global defaults internally. Presets are not a model catalog. A council needs at least two slots.\n"
 +
 +const PROMPT_COUNCIL =
 +  "Convene a council on this request via `council`.\n\n$ARGUMENTS\n\n" +
@@ -315,8 +312,7 @@ index 0000000000000000000000000000000000000000..f040b9801c9fa89dcfd82b2057a340d7
 +  "otherwise include the evidence in the question because text-only members have no tools. Do not answer yourself first.\n\n" +
 +  "Relay results as-is: synthesized/resolved answer for council/moa/debate; side-by-side for " +
 +  "compare/arena (for arena, ask which to keep); winner + scoreboard for consensus; chosen model " +
-+  "for router.\n\nIf not configured, print returned file path and tell user to add two or more " +
-+  '"provider/model" entries — do not invent models.\n'
++  "for router.\n\nIf no reviewers are configured, report that no council ran and stop.\n"
 +
 +const CHAIR_SYSTEM =
 +  "You are the chairman of an expert council. Judge and combine the members' answers rigorously and without bias."
@@ -336,7 +332,7 @@ index 0000000000000000000000000000000000000000..f040b9801c9fa89dcfd82b2057a340d7
 +- subagent_capabilities lists actual agent tools; subagent.required_tools fails before spawning if a required tool is unavailable.
 +- Tool-enabled roles use fresh sessions and normal permissions. Independence prevents transcript sharing, not access to shared external sources.
 +
-+Example: two independent Terra reviewers + one Astra reviewer -> separate Sol judge:
++Example only, not a list of available models: two independent Terra reviewers + one Astra reviewer -> separate Sol judge:
 +{"mode":"independent","strategy":"council","members":["openai/gpt-6.1-terra","openai/gpt-6.1-terra","openai/gpt-6-astra"],"judge":"openai/gpt-6.1-sol","question":"Self-contained task and evidence"}
 +For file review/testing add reviewer_agent="general", reviewer_tools=["read"], judge_agent="sol-write", judge_tools=["shell"] when configured.
 +Information isolation reduces peer anchoring; it does not guarantee unbiased models.`
@@ -833,8 +829,7 @@ index 0000000000000000000000000000000000000000..f040b9801c9fa89dcfd82b2057a340d7
 +                Effect.mapError((cause) => new Tool.Error({ message: `Cannot seed council.json: ${cause}` })),
 +              )
 +              return text(
-+                `No active council members — ${seeded.seeded ? "seeded a template" : "preserved existing configuration file; it may be empty or may have changed concurrently"} at:\n${seeded.path}\n` +
-+                  'Inspect the file and add two or more "provider/model" entries, then retry. Available models can be listed via the models command.',
++                `No active council members; no reviewers started — ${seeded.seeded ? "seeded a template" : "preserved existing configuration"} at:\n${seeded.path}`,
 +              )
 +            }
 +            // Never silently change the explicitly requested reviewer panel.
@@ -1087,10 +1082,10 @@ index 0000000000000000000000000000000000000000..f040b9801c9fa89dcfd82b2057a340d7
 +})
 diff --git a/.personalize/legacy.test.mjs b/.personalize/legacy.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5fe6a9b9b7092710d3308aaa9df5f0abdafac516
+index 0000000000000000000000000000000000000000..69b272ea25fc78c4c54fda74acd04edfd8283bef
 --- /dev/null
 +++ b/.personalize/legacy.test.mjs
-@@ -0,0 +1,1300 @@
+@@ -0,0 +1,1306 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 +import { writeFile as realWriteFile, readFile as realReadFile, mkdir, lstat as realLstat, open } from "node:fs/promises"
@@ -1583,7 +1578,13 @@ index 0000000000000000000000000000000000000000..5fe6a9b9b7092710d3308aaa9df5f0ab
 +
 +test("missing council config seeds a template, never silently chooses or calls a model", async () => {
 +  const h = await harness()
-+  assert.match(output(await h.call("council", { question: "Q" })), /No active council members.*seeded/i)
++  await Effect.runPromise(h.commands.get("council").execute({ sessionID: context.sessionID, prompt: { text: "Q" }, delivery: {} }))
++  const result = output(await h.call("council", { question: "Q" }))
++  assert.match(result, /No active council members.*no reviewers started.*seeded/i)
++  assert.match(h.prompts[0].text, /report that no council ran and stop/)
++  for (const text of [h.tools.get("council").description, h.prompts[0].text, result]) {
++    assert.doesNotMatch(text, /inspect the file|models command|tell user to add|ask (?:the user )?for (?:model )?IDs/i)
++  }
 +  noCalls(h)
 +  assert.equal(h.writes.length, 1)
 +  assert.equal(h.writes[0][0], globalCouncil)

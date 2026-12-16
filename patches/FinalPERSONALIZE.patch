@@ -1174,10 +1174,10 @@ index 0000000000000000000000000000000000000000..ebe92982f7e67909a917bacd20bce012
 +}
 diff --git a/.personalize/output.test.mjs b/.personalize/output.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3422ab9f827ba3269c2d2492f6f961d64f889deb
+index 0000000000000000000000000000000000000000..ab9d8e4e267d14b86c04c7da88ac5b0942759c69
 --- /dev/null
 +++ b/.personalize/output.test.mjs
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,200 @@
 +import assert from "node:assert/strict"
 +import { test } from "node:test"
 +import { createRequire } from "node:module"
@@ -1231,6 +1231,12 @@ index 0000000000000000000000000000000000000000..3422ab9f827ba3269c2d2492f6f961d6
 +  const second = Object.freeze({ text: "Second rule." })
 +  const result = personalizeSystem([first, second])
 +  assert.match(result[0].text, /Keep this rule\./)
++  for (const text of [result[0].text, personalizeSystem([])[0].text]) {
++    assert.match(text, /one GET \/api\/model\b/)
++    assert.match(text, /built-in models tool.*counts as the one lookup\. Never use both/)
++    assert.match(text, /report why and stop the lookup/)
++    assert.match(text, /Never ask for IDs/)
++  }
 +  assert.equal(Object.hasOwn(result[0], "content"), false)
 +  assert.equal(result[0].cache, cache)
 +  assert.equal(result[0][symbol], "keep")
@@ -1917,10 +1923,10 @@ index 0000000000000000000000000000000000000000..8fef3b9bf6f2c99e332d08b4d7f84867
 +}
 diff --git a/packages/core/src/personalize/model-request.ts b/packages/core/src/personalize/model-request.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9556169a409b486c6b1bd40a09dbaea17a617ef9
+index 0000000000000000000000000000000000000000..c64d0bb6195a655745d4c928593649a8a0944cf4
 --- /dev/null
 +++ b/packages/core/src/personalize/model-request.ts
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,59 @@
 +import { canonicalMessages, copyWith } from "./content"
 +import { personaLead, stripStockIdentity } from "./persona"
 +import { Context, Effect, Layer } from "effect"
@@ -1929,9 +1935,13 @@ index 0000000000000000000000000000000000000000..9556169a409b486c6b1bd40a09dbaea1
 +type SystemBlock = ReturnType<typeof import("../session/model-request").baseTranscript>["system"][number]
 +
 +export function personalizeSystem(system: readonly SystemBlock[]): SystemBlock[] {
++  const first = system[0] ?? { type: "text" as const, text: "" }
 +  const persona = personaLead()
-+  if (!persona || !system[0]) return [...system]
-+  return [copyWith(system[0], { text: [persona, stripStockIdentity(system[0].text)].filter(Boolean).join("\n") }), ...system.slice(1)]
++  const text = [
++    persona, persona ? stripStockIdentity(first.text) : first.text,
++    "Resolve model IDs with one GET /api/model on the connected server. The built-in models tool reads the same catalog in-process; it counts as the one lookup. Never use both. If the lookup fails or no model matches, report why and stop the lookup. Never ask for IDs, guess them or search files, caches or credentials.",
++  ].filter(Boolean).join("\n")
++  return [copyWith(first, { text }), ...system.slice(1)]
 +}
 +
 +export function decorate(stock: typeof import("../session/model-request")) {
@@ -4816,10 +4826,10 @@ index 0000000000000000000000000000000000000000..be571dad220619ee911a0b9c726bd4b8
 +})
 diff --git a/.personalize/permission-contract.test.mjs b/.personalize/permission-contract.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e9b63cc0c471e09c6fa3bc1c4e03f4c359614ba0
+index 0000000000000000000000000000000000000000..33166b407f52afb5331d3858be2578d9521b94f3
 --- /dev/null
 +++ b/.personalize/permission-contract.test.mjs
-@@ -0,0 +1,839 @@
+@@ -0,0 +1,840 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, existsSync } from "node:fs"
 +import { stripTypeScriptTypes } from "node:module"
@@ -4865,6 +4875,7 @@ index 0000000000000000000000000000000000000000..e9b63cc0c471e09c6fa3bc1c4e03f4c3
 +  "node:path": path,
 +  "drizzle-orm": {},
 +  effect: {},
++  "@opencode/util/global": {},
 +  "@opencode/schema/personalize/permission-policy": policy,
 +  "@opencode/schema/session-event": {},
 +  "../event/sql.js": {},
@@ -6568,14 +6579,15 @@ index 0000000000000000000000000000000000000000..6033c52b86d39cf6a192b5e1621a96b2
 +}
 diff --git a/packages/core/src/personalize/permission-policy.ts b/packages/core/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7944ef973d16e2fb5ea9db2fab12b873cc2547bf
+index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0eda38438b1
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-policy.ts
-@@ -0,0 +1,603 @@
+@@ -0,0 +1,621 @@
 +import { createHash } from "node:crypto"
 +import path from "node:path"
 +import { eq } from "drizzle-orm"
 +import { Effect } from "effect"
++import { Global } from "@opencode/util/global"
 +import type { Permission as SchemaPermission } from "@opencode/schema/permission"
 +import type { Reply as PolicyReply, InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
 +import { executablePolicyError, executableScopeError, parsePolicy, readFacts, unknownExecutable, unknownExecutableScope, unknownInvocations, unknownPolicyDirectory, unknownRuleError, unknownShell, unknownZipRead, type Facts, type UnknownScope } from "@opencode/schema/personalize/permission-policy"
@@ -6782,6 +6794,11 @@ index 0000000000000000000000000000000000000000..7944ef973d16e2fb5ea9db2fab12b873
 +
 +export function makePermissionPolicy(deps: Dependencies) {
 +  const onceListings: { sessionID: SessionSchema.ID; grant: SessionGrant.Grant }[] = []
++  const privatePaths = [
++    Global.Path.config, path.join(Global.Path.data, "auth.json"), path.join(Global.Path.cache, "models.json"),
++    process.env.OPENCODE_CONFIG, process.env.OPENCODE_CONFIG_DIR,
++    process.env.OPENCODE_SERVICE_FILE || path.join(Global.Path.state, "service.json"),
++  ].filter((p): p is string => !!p).map((p) => path.resolve(p))
 +
 +  const family = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
 +    let id = sessionID
@@ -6980,12 +6997,24 @@ index 0000000000000000000000000000000000000000..7944ef973d16e2fb5ea9db2fab12b873
 +    project?: Rules) {
 +    const managed = yield* deps.managed(input)
 +    if (managed.tool?.effect === "deny") return { effect: "deny" as const, policy: yield* deps.configured(input), message: managed.tool.message }
-+    const required = managed.tool?.effect === "ask" || input.metadata?.required === true
++    const facts = readFacts(input)
++    const paths = facts?.operations.includes("read") ? facts.paths : !facts && input.action === "read" ? input.resources : []
++    const privateRead = input.action !== "external_directory" && !facts?.machine && paths.some(file =>
++      privatePaths.some(root => SessionGrant.contains(root, file) ||
++        (input.metadata?.filesystemReadScope === "recursive" && SessionGrant.contains(file, root))))
++    // Literal shell references only. This is not a sandbox for arbitrary scripts.
++    const command = input.action === "shell" && !input.metadata?.unknownMachine
++      ? String(input.metadata?.unknownCommand ?? input.resources.join(" ")).replaceAll("\\", "/").toLowerCase() : ""
++    const privateShell = command !== "" && (
++      privatePaths.some((p) => command.includes(p.replaceAll("\\", "/").toLowerCase())) ||
++      /\bopencode_(?:config(?:_dir)?|service_file)\b|\.config\/opencode\b|\bopencode\/(?:auth|service|models)\.json\b/.test(command)
++    )
++    const required = managed.tool?.effect === "ask" || input.metadata?.required === true || privateRead || privateShell
 +    const result = yield* evaluateOwned(managed.saveDenied, input, consume && !required, sourceIsRow, selected, prospective, entitlements, project)
 +    if (result.effect === "deny") return result
 +    // A managed no-save rule suppresses replay of owned grants, too. Ordinary
 +    // configured allows remain usable; a protected grant needs a fresh reply.
-+    if (required || (managed.saveDenied && (readFacts(input) || unknownShell(input)))) {
++    if (required || (managed.saveDenied && (facts || unknownShell(input)))) {
 +      if ((yield* deps.unattended()) !== undefined) return { ...result, effect: "deny" as const, message: `Permission ${input.action} needs approval, and nobody is present to give it` }
 +      return { ...result, effect: "ask" as const, required: true, save: undefined }
 +    }
@@ -12742,10 +12771,10 @@ index 0000000000000000000000000000000000000000..a5cdd2a48ace9700c790b0fa0698b685
 +}
 diff --git a/packages/core/test/permission/service.node-suite.mjs b/packages/core/test/permission/service.node-suite.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c38e4599fb69fb10242a7121bbc664d2e347bd6a
+index 0000000000000000000000000000000000000000..ba06173befc9a89122fbb3396ac7688e08ba5a49
 --- /dev/null
 +++ b/packages/core/test/permission/service.node-suite.mjs
-@@ -0,0 +1,587 @@
+@@ -0,0 +1,618 @@
 +// Executed by service.node.test.mjs in Node, including during Bun discovery.
 +import { test } from "node:test"
 +import assert from "node:assert/strict"
@@ -12888,6 +12917,37 @@ index 0000000000000000000000000000000000000000..c38e4599fb69fb10242a7121bbc664d2
 +    assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, [
 +      { action: "read", resource: "file", effect: "allow" },
 +    ]))).effect, "allow")
++  }), isolated)
++})
++
++test("private Ocode reads and literal shell references require fresh approval", async () => {
++  const { Global } = await import("@opencode/util/global")
++  const isolated = fixture(SessionTable, EventSequenceTable)
++  const id = "ses_private"
++  isolated.add(id)
++  isolated.agentRules.push({ action: "*", resource: "*", effect: "allow" })
++  isolated.saved.push({ projectID: "prj_test", action: "read", resource: "*" })
++  const file = `${Global.Path.config}/opencode.json`
++  const read = { ...input(id, "read", [file]), save: [file] }
++  const shell = (command) => ({ sessionID: id, agent: "build", action: "shell", resources: [command] })
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    assert.equal((yield* service.ask(input(id, "read", [`${Global.Path.config}-other/file`]))).effect, "allow")
++    const first = yield* pending(service, read)
++    assert.equal(first.request.metadata.required, true)
++    assert.equal(first.request.save, undefined)
++    const durable = { scope: "session", policy: "R=S*" }
++    const error = yield* service.reply({ requestID: first.request.id, reply: durable }).pipe(Effect.flip)
++    assert.equal(error._tag, "Permission.InvalidPolicyError")
++    yield* service.reply({ requestID: first.request.id, reply: "once" })
++    yield* Fiber.join(first.fiber)
++    for (const request of [read, shell(`cat "${file}"`), shell("Get-Content $env:OPENCODE_CONFIG")]) {
++      assert.equal((yield* service.ask(request)).effect, "ask")
++      assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny")
++    }
++    assert.equal((yield* service.ask(shell("echo hello"))).effect, "allow")
++    isolated.agentRules.push({ action: "read", resource: "*", effect: "deny" })
++    assert.equal((yield* service.ask(read)).effect, "deny")
 +  }), isolated)
 +})
 +
