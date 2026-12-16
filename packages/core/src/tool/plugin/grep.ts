@@ -11,6 +11,7 @@ import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
 import { Ripgrep } from "../../ripgrep.js"
 import { ToolOutput } from "../../tool-output.js"
+import { authorizeSearch } from "../../personalize/filesystem-permission.js"
 import { RelativePath } from "../../schema.js"
 import { ToolSearch } from "../search.js"
 
@@ -101,8 +102,8 @@ export const Plugin = {
             Effect.gen(function* () {
               const target = yield* access.resolve({ path: input.path ?? "." })
               yield* ToolSearch.available(target.environment)
-              yield* access.authorizeExternal([target], context)
-              yield* permission.assert({
+              const type = yield* ToolSearch.pathType(target.environment.files, target.absolute, input.path ?? ".")
+              yield* authorizeSearch({ access, permission, target, context, recursive: type === "directory" }, {
                 action: name,
                 resources: [input.pattern],
                 save: ["*"],
@@ -117,7 +118,6 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
               const root = target.absolute
-              const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
               const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                 ripgrep.grep({

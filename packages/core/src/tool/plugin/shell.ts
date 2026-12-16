@@ -26,6 +26,7 @@ import { Session } from "../../session.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { Shell } from "../../shell.js"
+import { authorizeShellRequests } from "../../personalize/shell-permission.js"
 import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { ShellResult } from "../../shell/result.js"
@@ -498,11 +499,7 @@ export const Plugin = {
           return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
         }),
       })
-      yield* Effect.forEach(
-        requests,
-        (request) => permission.assert({ ...request, ...Permission.invocation(context) }),
-        { discard: true },
-      )
+      yield* authorizeShellRequests({ invocation, target, context, permission, access, requests })
       // Local and workspace targets validate the directory upfront so a missing cwd fails before spawning.
       // Paired machines skip the upfront stat RPC (saving 1 full wire RTT per shell call) because the worker
       // validates cwd on spawn; we stat only on spawn failure to report the exact directory error.

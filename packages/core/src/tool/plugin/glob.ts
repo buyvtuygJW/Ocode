@@ -12,6 +12,7 @@ import { FileAccess } from "../../file-access.js"
 import { Ripgrep } from "../../ripgrep.js"
 import { RelativePath } from "../../schema.js"
 import { Permission } from "../../permission.js"
+import { authorizeSearch } from "../../personalize/filesystem-permission.js"
 
 export const name = "glob"
 
@@ -64,8 +65,7 @@ export const Plugin = {
               const searchPath = input.path ?? "."
               const target = yield* access.resolve({ path: searchPath, kind: "directory" })
               yield* ToolSearch.available(target.environment)
-              yield* access.authorizeExternal([target], context)
-              yield* permission.assert({
+              yield* authorizeSearch({ access, permission, target, context, recursive: true }, {
                 action: name,
                 resources: [input.pattern],
                 save: ["*"],
