@@ -7,8 +7,8 @@ out=$(realpath -m "${1:?usage: build-v15-recovery.sh NEW_OUTPUT_DIRECTORY}")
 [[ ! -e $out ]] || { echo "Refusing to overwrite $out" >&2; exit 2; }
 [[ $(bun --version) == 1.4.4 && $(node -p 'process.versions.node.split(".")[0]') == 24 ]] ||
   { echo 'Use Bun 1.4.4 and Node 24 on PATH.' >&2; exit 2; }
-sha=8c74af269596e4964b8d5551388ee01917bec921
-archive_sha=8b4e8bd8f3848d9f1640943c04995d0d049da9c83766c221b92ceb0279700c9e
+sha=0f993285be9c3a7871618985640ee18439f0128d
+archive_sha=c03b3f677392f35d59a883217327cf83e1650740c955e188b019ee9b1d2f5ed9
 tmp=$(mktemp -d "${TMPDIR:-/var/tmp}/v15-recovery.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 archive=${V15_SOURCE_ARCHIVE:-"$tmp/source.tgz"}

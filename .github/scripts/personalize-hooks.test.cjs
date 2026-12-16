@@ -13,6 +13,11 @@ test('the mandatory base embeds the complete pinned permissions patch', () => {
   const names = ['FinalPERSONALIZE.patch', 'FinalPersonalizeX.patch', 'FinalPersonalizeS.patch', 'FinalPersonalizeR.patch'];
   const patches = Object.fromEntries(names.map((name) => [name, readFileSync(path.join(dir, name), 'utf8')]));
   const permissions = readFileSync(path.join(dir, 'HarnessPermissions.base.patch'), 'utf8');
+  for (const patch of Object.values(patches))
+    assert.doesNotMatch(patch, /^diff --git a\/packages\/(?:app|desktop)\//m, 'CLI builds must not patch desktop code');
+  assert.doesNotMatch(permissions, /^diff --git a\/packages\/core\/test\/(?:session-cwd|shell-restart)\.test\.ts /m);
+  assert.doesNotMatch(permissions, /^- +(?:function request\(|const create = \(request: Request|const blocked = \()/m,
+    'stock permission request construction, cancellation and blocked errors stay upstream');
   // CI ships the pinned checker and patches, not the local generator's receipt.
   assert.equal(analyze(patches, undefined, permissions).permissionFiles, PERMISSION_FILE_COUNT);
   const stripped = Object.fromEntries(Object.entries(patches).map(([name, patch]) => [

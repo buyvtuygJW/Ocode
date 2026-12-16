@@ -257,7 +257,6 @@ run_patch_tests() {
     packages/core/test/permission/session-grant.test.mjs
     packages/core/test/permission/service.node.test.mjs
     packages/core/test/config/mcp-selection.node.test.mjs
-    packages/app/src/session/requests/permission-machine.node.test.mjs
   )
   for f in "${permission_tests[@]}"; do
     if [ ! -f "$f" ]; then

@@ -149,10 +149,12 @@ jobs:
           set -euo pipefail
 
           rm -rf upstream-meta
-          git clone --no-checkout "$UPSTREAM_REPO" upstream-meta
-
+          # Preflight only needs this commit, not the entire history fetched
+          # later by the build for dev sync.
+          git init -q upstream-meta
           cd upstream-meta
-          git fetch origin "$UPSTREAM_REF" --depth=1
+          git remote add origin "$UPSTREAM_REPO"
+          git fetch --depth=1 --no-tags origin "$UPSTREAM_REF"
           git checkout --detach FETCH_HEAD
 
           BUN_VERSION="$(node -p "require('./package.json').packageManager.split('@')[1]")"
@@ -167,7 +169,15 @@ jobs:
         id: early_compatibility
         continue-on-error: true
         shell: bash
-        run: node .github/scripts/check-personalize-hooks.cjs --upstream upstream-meta
+        run: |
+          set -euo pipefail
+          if ! node .github/scripts/check-personalize-hooks.cjs --upstream upstream-meta 2>&1 | tee preflight.log; then
+            # continue-on-error can make this step look green in the jobs API.
+            # Put the exact ref and first diagnostic in the public annotations.
+            reason=$(grep -m1 -E '^(Error:|error:)' preflight.log || echo 'See preflight log')
+            echo "::error title=Patch compatibility::$(git -C upstream-meta rev-parse HEAD) ${reason//'%'/'%25'}"
+            exit 1
+          fi
 
       - name: Setup Node for capability regressions
         uses: actions/setup-node@v4
@@ -483,6 +493,8 @@ jobs:
           # Retain the complete support tree, including legacy and nested helpers.
           mkdir -p .github/scripts
           cp -R ../.github/scripts/. .github/scripts/
+          # This review checklist belongs to the patch stack, not upstream.
+          cp ../OCODE_FEATURES.md OCODE_FEATURES.md
 
           # The synced tree starts with upstream's .gitignore.
           for rule in '/opencode.exe' '/ocode.exe'; do

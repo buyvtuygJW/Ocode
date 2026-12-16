@@ -36,6 +36,27 @@ test('resolved upstream is checked before Bun setup without disabling latest/fal
   assert.match(buildScript, /try_build "\$last_success" "fallback-last-success"/);
 });
 
+test('preflight reports the failing commit and target even with continue-on-error', () => {
+  const resolve = workflow.split('- name: Resolve upstream Bun version')[1].split('- name: Preflight')[0];
+  assert.doesNotMatch(resolve, /git clone/);
+  assert.match(resolve, /git fetch --depth=1 --no-tags origin "\$UPSTREAM_REF"/);
+  const preflight = workflow.split('id: early_compatibility')[1].split('- name: Setup Node')[0].split('run: |')[1];
+  const directory = mkdtempSync(path.join(tmpdir(), 'ocode-preflight-'));
+  try {
+    for (const failure of [false, true]) {
+      const result = spawnSync(bash, ['--noprofile', '--norc', '-s'], {
+        cwd: directory, encoding: 'utf8',
+        input: `git() { echo abc123; }
+node() { ${failure ? 'echo "Error: missing: packages/app/test%0A.ts" >&2; return 1;' : 'echo PASS;'} }
+${preflight}`,
+      });
+      assert.equal(result.status, failure ? 1 : 0, result.stderr);
+      if (failure) assert.match(result.stdout, /::error title=Patch compatibility::abc123 Error: missing: packages\/app\/test%250A\.ts/);
+      else assert.doesNotMatch(result.stdout, /::error/);
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('two successive dev syncs retain runnable workflow helpers and their tests byte-for-byte', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'workflow-generations-'));
   function supportFiles(relative) {
@@ -50,6 +71,7 @@ test('two successive dev syncs retain runnable workflow helpers and their tests 
   const files = [
     '.github/workflows/weekly_customautorel.yml',
     '.github/workflows/build-personalize.sh',
+    'OCODE_FEATURES.md',
     ...supportFiles('.github/scripts'),
   ];
   const expected = new Map(files.map((file) => [file, readFileSync(path.join(__dirname, '../..', file))]));
@@ -429,7 +451,6 @@ function runRegressions(scenario, target = '', science = 'off', transparency = '
     'packages/client/test/solid-inbox-race.test.ts',
     'packages/client/test/personalize-failed-owner.test.ts',
     'packages/core/test/config/mcp-selection.node.test.mjs',
-    'packages/app/src/session/requests/permission-machine.node.test.mjs',
     '.personalize/node-typescript.mjs',
     ...owned.map((name) => `.personalize/${name}`),
   ];

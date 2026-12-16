@@ -54,7 +54,7 @@ Session grants use reserved permission rules with action `__opencode_filesystem_
 
 To revoke, read the root session's permissions and remove the relevant reserved entries using the existing session-update API, retaining unrelated rules. Removing the root conversation removes its stored grants. Runtime enforcement resolves the root rather than relying on stale copies inherited by children.
 
-## Evidence
+## Historical evidence for the separate patch
 
 - CRUD helpers/service: 15 Node tests passed, including replay/revocation and stale publication rollback.
 - MCP config registration: 4 Node fixtures passed.
@@ -64,14 +64,12 @@ To revoke, read the root session's permissions and remove the relevant reserved 
 - Focused TypeScript API checks: zero diagnostics in selected changed files; full/transitive checking unverified.
 - Strict diff parsing and exact forward/reverse reconstruction against the recorded base passed.
 
-After normal dependencies are available, focused repository fixtures can be run from their packages:
+For the current CLI/TUI stack, run these focused fixtures from the applied repository root:
 
 ```text
-# packages/core
-node --experimental-transform-types --test test/permission/session-grant.test.mjs test/permission/service.node.test.mjs test/config/mcp-selection.node.test.mjs
-
-# packages/app
-node --test src/session/requests/permission-machine.node.test.mjs
+node --import ./.personalize/node-typescript.mjs --experimental-transform-types --test packages/core/test/permission/session-grant.test.mjs packages/core/test/permission/service.node.test.mjs packages/core/test/config/mcp-selection.node.test.mjs
+cd packages/core
+bun run script/test.ts test/permission.test.ts test/permission/personalize.integration.test.ts
 ```
 
 Scratch validation additionally used `PERSONALIZE_EFFECT` to point to the existing cached Effect runtime; it is not a production setting.
