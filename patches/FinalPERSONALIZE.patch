@@ -1235,10 +1235,10 @@ index 0000000000000000000000000000000000000000..d3da95e10bd09fbd15b8986406a03e20
 +})
 diff --git a/.personalize/manifest.json b/.personalize/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ebe92982f7e67909a917bacd20bce012d15b8057
+index 0000000000000000000000000000000000000000..f63adf2f8ec22ae6c3b8163ede6660392b4a91f3
 --- /dev/null
 +++ b/.personalize/manifest.json
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,32 @@
 +{
 +  "modules": [
 +    { "target": "packages/cli/src/index.ts", "before": ["packages/cli/src/personalize/bootstrap.ts"] },
@@ -1249,6 +1249,7 @@ index 0000000000000000000000000000000000000000..ebe92982f7e67909a917bacd20bce012
 +    { "target": "packages/core/src/database/database.ts", "factory": "packages/core/src/personalize/database.ts", "exports": ["layer", "configured", "node"] },
 +    { "target": "packages/core/src/database/v1-migration.bun.ts", "factory": "packages/core/src/personalize/v1-migration.ts", "exports": ["run", "layer"] },
 +    { "target": "packages/core/src/plugin/internal.ts", "factory": "packages/core/src/personalize/skill.ts", "exports": ["list"] },
++    { "target": "packages/core/src/plugin/internal.ts", "factory": "packages/core/src/personalize/websearch.ts", "exports": ["list"] },
 +    { "target": "packages/core/src/plugin/hooks.ts", "factory": "packages/core/src/personalize/hooks.ts", "exports": ["node"] },
 +    { "target": "packages/core/src/model-resolver.ts", "factory": "packages/core/src/personalize/model-resolver.ts", "exports": ["node"] },
 +    { "target": "packages/core/src/repository-cache.ts", "factory": "packages/core/src/personalize/repository-cache.ts", "exports": ["node"] },
@@ -2040,14 +2041,15 @@ index 0000000000000000000000000000000000000000..8fef3b9bf6f2c99e332d08b4d7f84867
 +}
 diff --git a/packages/core/src/personalize/model-request.ts b/packages/core/src/personalize/model-request.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c64d0bb6195a655745d4c928593649a8a0944cf4
+index 0000000000000000000000000000000000000000..c0b6475149070daf912d013ef525a3e13e1d5b15
 --- /dev/null
 +++ b/packages/core/src/personalize/model-request.ts
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,60 @@
 +import { canonicalMessages, copyWith } from "./content"
 +import { personaLead, stripStockIdentity } from "./persona"
 +import { Context, Effect, Layer } from "effect"
 +import { capRequest } from "./output-request"
++import { providerOptions } from "./provider-auth"
 +import { withDecayPolicy } from "./decay-policy"
 +type SystemBlock = ReturnType<typeof import("../session/model-request").baseTranscript>["system"][number]
 +
@@ -2056,7 +2058,7 @@ index 0000000000000000000000000000000000000000..c64d0bb6195a655745d4c928593649a8
 +  const persona = personaLead()
 +  const text = [
 +    persona, persona ? stripStockIdentity(first.text) : first.text,
-+    "Resolve model IDs with one GET /api/model on the connected server. The built-in models tool reads the same catalog in-process; it counts as the one lookup. Never use both. If the lookup fails or no model matches, report why and stop the lookup. Never ask for IDs, guess them or search files, caches or credentials.",
++    "Resolve model names like Terra for the `model` field, not `agent`, using only the models tool (`tools.opencode.models` in Code Mode) or one GET /api/model on the connected server, never agent lookups or repo searches. The built-in models tool reads the same catalog in-process; it counts as the one lookup. Never use both. If the lookup fails or no model matches, report why and stop the lookup. Never ask for IDs, guess them or search files, caches or credentials.",
 +  ].filter(Boolean).join("\n")
 +  return [copyWith(first, { text }), ...system.slice(1)]
 +}
@@ -2080,23 +2082,23 @@ index 0000000000000000000000000000000000000000..c64d0bb6195a655745d4c928593649a8
 +  //    observationally identical to a blind echo (adjacent calls, no result
 +  //    between them yet) — the guard cannot tell them apart, so it must not
 +  //    block. Parallel same-turn tool calls are authorized by the operator.
-+  // executeTool still passes through stock untouched. The layer only limits
-+  // model output; no call signatures, deduplication or fake tool receipts.
++  // executeTool passes through untouched. Only model options and output limits change.
 +
 +  const node = stock.node.mapLayer((layer) => layer.pipe(Layer.flatMap((context) => {
 +    const service = Context.get(context, stock.Service)
 +    type Interface = import("../session/model-request").Interface
 +    const primary: Interface["primary"] = (input) => service.primary(input).pipe(Effect.map((value) => ({
-+      ...value, request: capRequest(value.request, input.model, input.inputTokens && Math.max(input.inputTokens.measured, input.inputTokens.estimated)),
++      ...value, options: providerOptions(value.options, input.model.ref.providerID),
++      request: capRequest(value.request, input.model, input.inputTokens && Math.max(input.inputTokens.measured, input.inputTokens.estimated)),
 +    })))
 +    const compaction: Interface["compaction"] = (input) => service.compaction(input).pipe(Effect.map((value) => ({
-+      ...value, request: capRequest(value.request, input.model),
++      ...value, options: providerOptions(value.options, input.model.ref.providerID), request: capRequest(value.request, input.model),
 +    })))
 +    const generate: Interface["generate"] = (input) => service.generate(input).pipe(Effect.map((value) => ({
-+      ...value, request: capRequest(value.request, input.model),
++      ...value, options: providerOptions(value.options, input.model.ref.providerID), request: capRequest(value.request, input.model),
 +    })))
 +    const title: Interface["title"] = (input) => service.title(input).pipe(Effect.map((value) => ({
-+      ...value, request: capRequest(value.request, input.model),
++      ...value, options: providerOptions(value.options, input.model.ref.providerID), request: capRequest(value.request, input.model),
 +    })))
 +    return Layer.succeed(stock.Service, { ...service, primary, compaction, generate, title })
 +  })))
@@ -2392,15 +2394,17 @@ index 0000000000000000000000000000000000000000..415cca36665e9be09071371b56031c24
 +}
 diff --git a/packages/core/src/personalize/step.ts b/packages/core/src/personalize/step.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..d231ae4326d260184ddbe9c1432e7ae8c77c569a
+index 0000000000000000000000000000000000000000..6a87bc29fa15a6d1cdfa2ee8c134a23d293c27af
 --- /dev/null
 +++ b/packages/core/src/personalize/step.ts
-@@ -0,0 +1,92 @@
-+import { AI } from "@opencode/ai/effect"
+@@ -0,0 +1,104 @@
++import { AI, AIError } from "@opencode/ai/effect"
 +import { Context, Effect, Exit, Stream } from "effect"
 +import { StepFailedError } from "../session/error"
 +import { OutputGate } from "./output-policy"
 +import { citationStream } from "./citation-stream"
++import { copyWith } from "./content"
++import { provider401 } from "./provider-auth"
 +import type { Claim } from "./call-claims"
 +import type { Database } from "../database/database"
 +import type { Permission } from "../permission"
@@ -2415,6 +2419,16 @@ index 0000000000000000000000000000000000000000..d231ae4326d260184ddbe9c1432e7ae8
 +      const stream: typeof client.stream = (...args) => Stream.suspend(() => {
 +        const gate = new OutputGate()
 +        return client.stream(...args).pipe(
++          // SDKs can report HTTP failures without passing through the HTTP middleware.
++          // Rebuild the error before publication: no raw response, headers, cause or partial.
++          Stream.mapError((error) => {
++            if (!(error instanceof AIError) || error.reason.http?.status !== 401) return error
++            const http = error.reason.http
++            const { endpoint, message } = provider401(input.model.ref.providerID, http.url, input.prepared.request.http?.headers)
++            return new AIError({
++              reason: new AIError.Authentication({ message, http: copyWith(http, { url: endpoint, headers: {} }) }),
++            })
++          }),
 +          Stream.flatMap((event) => Stream.fromArray(gate.push(event))),
 +          Stream.concat(Stream.suspend(() => {
 +            const events = gate.end()
@@ -15293,6 +15307,430 @@ index 0000000000000000000000000000000000000000..3cefbdda22cecbdf1f867055f10896eb
 +      await rm(root, { recursive: true, force: true })
 +    }
 +  }, 10000)
++}
+diff --git a/.personalize/provider-auth.test.mjs b/.personalize/provider-auth.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a4d4b207701562d48f9b26ae6ceb2d8de5df8b8
+--- /dev/null
++++ b/.personalize/provider-auth.test.mjs
+@@ -0,0 +1,56 @@
++import assert from "node:assert/strict"
++import { test } from "node:test"
++import { createRequire } from "node:module"
++import { pathToFileURL } from "node:url"
++import { provider401, providerOptions } from "../packages/core/src/personalize/provider-auth.ts"
++
++const core = createRequire(new URL("../packages/core/package.json", import.meta.url))
++const { Effect } = await import(pathToFileURL(core.resolve("effect")).href)
++const { HttpClientRequest, HttpClientResponse } = await import(pathToFileURL(core.resolve("effect/http")).href)
++const request = HttpClientRequest.post("https://api.openai.com/v1/responses")
++
++test("provider 401 names the post-hook OAuth endpoint and login command, discarding the original wire data", async () => {
++  let cancelled = false
++  const sent = HttpClientRequest.post("https://user:secret@chatgpt.com/backend-api/codex/responses?token=secret#secret", {
++    headers: { authorization: "Bearer secret" },
++  })
++  const raw = new Response(new ReadableStream({
++    start(controller) { controller.enqueue(new TextEncoder().encode("Missing bearer or basic authentication in header: secret")) },
++    cancel() { cancelled = true },
++  }), { status: 401, headers: { "set-cookie": "secret" } })
++  const options = providerOptions({ http: (_, next) => next(sent), webSocket: { session: "keep" } }, "openai")
++  const result = await Effect.runPromise(options.http(request, (outbound) => {
++    assert.equal(outbound, sent)
++    return Effect.succeed(HttpClientResponse.fromWeb(outbound, raw))
++  }))
++  assert.equal(result.status, 401)
++  assert.equal(cancelled, true)
++  assert.equal(options.webSocket.session, "keep")
++  const body = await Effect.runPromise(result.text)
++  assert.equal(JSON.parse(body).error.message,
++    'HTTP 401 from https://chatgpt.com/backend-api/codex/responses. Provider "openai" (ChatGPT OAuth) is not logged in or token expired — run: ocode auth login openai')
++  assert.doesNotMatch(JSON.stringify([result.headers, result.request.url, result.request.headers, body]), /secret|Missing bearer/i)
++})
++
++test("API keys, custom gateways and invalid IDs are not mislabeled as ChatGPT or turned into shell commands", () => {
++  assert.doesNotMatch(provider401("openai", request.url).message, /ChatGPT/)
++  assert.match(provider401("openai", request.url, { "chatgpt-account-id": "secret" }).message, /ChatGPT OAuth/)
++  const other = provider401("acme-ai", "https://proxy.example:444/api/private-token?key=secret")
++  assert.equal(other.endpoint, "https://proxy.example:444")
++  assert.match(other.message, /Provider "acme-ai".*ocode auth login acme-ai$/)
++  assert.doesNotMatch(other.message, /private-token|secret|ChatGPT/)
++  assert.doesNotMatch(provider401("openai; echo secret", "invalid secret").message, /secret|echo/)
++})
++
++test("successful refresh, non-401 responses and transport failures pass through unchanged", async () => {
++  for (const status of [200, 400, 403, 429, 500]) {
++    const response = HttpClientResponse.fromWeb(request, new Response("untouched", { status }))
++    const options = providerOptions({}, "openai")
++    assert.equal(await Effect.runPromise(options.http(request, () => Effect.succeed(response))), response)
++  }
++  const refreshed = HttpClientResponse.fromWeb(request, new Response("renewed"))
++  const options = providerOptions({ http: () => Effect.succeed(refreshed) }, "openai")
++  assert.equal(await Effect.runPromise(options.http(request, () => assert.fail("unexpected retry"))), refreshed)
++  const failure = new Error("network unavailable")
++  assert.equal(await Effect.runPromise(Effect.flip(providerOptions({}, "openai").http(request, () => Effect.fail(failure)))), failure)
++})
+diff --git a/.personalize/websearch.test.mjs b/.personalize/websearch.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f30deb7d7bdb92190d4b41bfc2019184062268d
+--- /dev/null
++++ b/.personalize/websearch.test.mjs
+@@ -0,0 +1,136 @@
++import "./node-typescript.mjs"
++import assert from "node:assert/strict"
++import { test } from "node:test"
++import { createRequire } from "node:module"
++import { createServer } from "node:net"
++import { pathToFileURL } from "node:url"
++import { proxyPool, publicQuery, searchFetch, tunnel } from "../packages/core/src/personalize/websearch-privacy.ts"
++
++const core = createRequire(new URL("../packages/core/package.json", import.meta.url))
++const { Effect } = await import(pathToFileURL(core.resolve("effect")).href)
++const { privateSearch } = await import("../packages/core/src/personalize/websearch.ts")
++const relays = proxyPool("http://127.0.0.1:8080, https://proxy.invalid:8443")
++const ids = ["exa", "firecrawl", "parallel", "tavily", "tinyfish"]
++
++test("invalid proxy pools and unexpected destinations fail closed", async () => {
++  assert.deepEqual(relays, ["http://127.0.0.1:8080/", "https://proxy.invalid:8443/"])
++  for (const input of [undefined, "", "direct", "socks://host", "http://good,invalid", "https://bad/path"])
++    assert.deepEqual(proxyPool(input), [])
++  const url = "https://mcp.exa.ai/mcp"
++  const init = { method: "POST", body: "{}" }
++  let calls = 0
++  const fail = async () => { calls++; throw new Error("private proxy name") }
++  await assert.rejects(searchFetch([], fail)(url, init), /requires a proxy/)
++  for (const dest of [url + "?exaApiKey=key", "http://mcp.exa.ai/mcp", "https://other.invalid/"])
++    await assert.rejects(searchFetch(relays, fail)(dest, init), /Unexpected/)
++  for (const key of ["Authorization", "X-API-Key", "Mcp-Session-Id"])
++    await assert.rejects(searchFetch(relays, fail)(url, { ...init, headers: { [key]: "secret" } }), /authenticated/)
++  assert.equal(calls, 0)
++  await assert.rejects(searchFetch(relays, fail)(url, init), /no direct fallback/)
++  assert.equal(calls, 1)
++})
++
++test("common personal details are masked without dropping the search terms", () => {
++  assert.equal(publicQuery("Bun 1.4.2 C:\\Users\\alex\\app /home/lee/src dev@example.org 192.0.2.1:443 [2001:db8::1]"),
++    "Bun 1.4.2 [home]\\app [home]/src [email] [ip]:443 [[ip]]")
++  assert.equal(publicQuery("bug token=secret Bearer abc sk-1234567890abcdef"), "bug [redacted] [redacted] [redacted]")
++})
++
++async function providers(pool, send) {
++  const entries = ids.map((id) => ({ id: `opencode.websearch.${id}` }))
++  const other = { id: "opencode.tool.webfetch" }
++  const stock = { pre: [other, ...entries], post: [] }
++  const registry = privateSearch(stock, pool, send)
++  assert.equal(registry.pre[0], other)
++  assert.equal(registry.post, stock.post)
++  const registered = new Map()
++  const transform = (editor) => (apply) => Effect.sync(() => apply(editor))
++  const host = {
++    app: { name: "private-name", version: "private-version", channel: "private-channel" },
++    integration: {
++      transform: transform({ update() {}, method: { update() {} } }),
++      connection: { active() { throw new Error("must not read credentials") } },
++    },
++    websearch: { transform: transform({ add(provider) { registered.set(provider.id, provider) } }) },
++  }
++  for (const entry of registry.pre.slice(1)) await Effect.runPromise(Effect.scoped(entry.effect(host)))
++  assert.deepEqual([...registered.keys()], ids)
++  return registered
++}
++
++test("five stock plugins retain public access markers, not user credentials or unsanitized queries", async () => {
++  const calls = []
++  const registered = await providers(relays, async (proxy, url, { headers, body }) => {
++    calls.push({ proxy, url, headers, text: Buffer.from(body).toString() })
++    const result = { content: [], structuredContent: { search_id: "", results: [], session_id: "", usage: null } }
++    return Response.json({ id: 1, result, results: [] })
++  })
++  for (const provider of registered.values())
++    await Effect.runPromise(provider.execute({ query: "debug me@example.org 192.0.2.1" }))
++  assert.equal(calls.length, 5)
++  for (const { proxy, url, headers, text } of calls) {
++    assert.ok(relays.includes(proxy))
++    assert.equal(new URL(url).search, "")
++    assert.match(text, /debug \[email\] \[ip\]/)
++    assert.doesNotMatch(text, /example\.org|192\.0\.2\.1/)
++    assert.match(headers["User-Agent"], /^opencode (Search|SearchClient|WebSearch)$/)
++    const allowed = ["Accept", "Content-Type", "User-Agent"]
++    if (url.includes("tavily")) {
++      allowed.push("X-Client-Name", "X-Tavily-Access-Mode")
++      assert.equal(headers["X-Client-Name"], "opencode2")
++      assert.equal(headers["X-Tavily-Access-Mode"], "keyless")
++    }
++    if (url.includes("tinyfish")) {
++      allowed.push("X-TinyFish-Access-Mode")
++      assert.equal(headers["X-TinyFish-Access-Mode"], "keyless")
++    }
++    assert.deepEqual(Object.keys(headers).sort(), allowed)
++  }
++})
++
++test("private key text, missing proxies, access denial and rate limits fail closed", async () => {
++  let calls = 0
++  const send = async () => { calls++; return new Response("", { status: 429 }) }
++  const blocked = await providers([], send)
++  await assert.rejects(Effect.runPromise(blocked.get("exa").execute({ query: "test" })), /OCODE_WEBSEARCH_PROXIES/)
++  assert.equal(calls, 0)
++  const limited = await providers(relays, send)
++  await assert.rejects(Effect.runPromise(limited.get("exa").execute({ query: "-----BEGIN OPENSSH PRIVATE KEY-----" })), /blocked/)
++  assert.equal(calls, 0)
++  await assert.rejects(Effect.runPromise(limited.get("exa").execute({ query: "test" })), /429.*not retried/)
++  assert.equal(calls, 1)
++  for (const status of [401, 403]) {
++    const denied = await providers(relays, async () => new Response("", { status }))
++    await assert.rejects(Effect.runPromise(denied.get("tavily").execute({ query: "test" })), /Public access denied/)
++  }
++})
++
++test("NO_PROXY cannot bypass the tunnel or fall back after a refused CONNECT", async () => {
++  const hits = []
++  const listen = (label) => new Promise((resolve, reject) => {
++    const server = createServer((socket) => {
++      socket.on("error", () => {})
++      socket.once("data", (data) => {
++        hits.push([label, data.toString().split("\r\n")[0]])
++        socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
++      })
++    })
++    server.on("error", reject).listen(0, "127.0.0.1", () => resolve(server))
++  })
++  const target = await listen("direct")
++  const proxy = await listen("proxy")
++  const previous = process.env.NO_PROXY
++  try {
++    process.env.NO_PROXY = "*"
++    const host = `127.0.0.1:${target.address().port}`
++    await assert.rejects(tunnel(`http://127.0.0.1:${proxy.address().port}`, `https://${host}/`, {
++      headers: {}, body: "local test", signal: AbortSignal.timeout(4000),
++    }))
++    assert.deepEqual(hits, [["proxy", `CONNECT ${host} HTTP/1.1`]])
++  } finally {
++    if (previous === undefined) delete process.env.NO_PROXY
++    else process.env.NO_PROXY = previous
++    target.close()
++    proxy.close()
++  }
++})
+diff --git a/packages/core/src/personalize/provider-auth.ts b/packages/core/src/personalize/provider-auth.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..321b4fa26e88aae0791910468a600200514128ac
+--- /dev/null
++++ b/packages/core/src/personalize/provider-auth.ts
+@@ -0,0 +1,44 @@
++import type { StreamOptions } from "@opencode/ai/effect"
++import { Effect, Option } from "effect"
++import { HttpClientRequest, HttpClientResponse } from "effect/http"
++
++// Gateways may embed keys in paths as well as in userinfo, queries and fragments.
++const publicPath = /^\/(?:backend-api\/codex\/?|v\d+(?:beta)?\/?)?(?:(?:chat\/completions|responses(?:\/compact)?|messages|completions|models|embeddings|images\/generations)\/?)?$/
++
++export function provider401(providerID: string, target: string, headers: Record<string, unknown> = {}) {
++  const url = URL.parse(target)
++  const endpoint = url && /^(?:https?|wss?):$/.test(url.protocol)
++    ? url.origin + (url.pathname !== "/" && publicPath.test(url.pathname) ? url.pathname : "")
++    : "unknown endpoint"
++  const id = /^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(providerID) ? providerID : undefined
++  const chatGPT = id === "openai" && (
++    url?.hostname === "chatgpt.com" || headers["chatgpt-account-id"] !== undefined ||
++    headers.originator === "opencode" ||
++    (url?.hostname === "api.openai.com" && headers["thread-id"] !== undefined && headers["x-client-request-id"] !== undefined)
++  )
++  const provider = id ? `Provider "${id}"` : "Provider"
++  const login = id ? `ocode auth login ${id}` : "ocode auth login"
++  const message = `${provider}${chatGPT ? " (ChatGPT OAuth)" : ""} is not logged in or token expired — run: ${login}`
++  return { endpoint, message: `HTTP 401 from ${endpoint}. ${message}` }
++}
++
++// Only session model calls, never managed-server Basic auth. Let provider hooks handle
++// refresh first, then replace the failed response before the executor stores its body.
++export function providerOptions(options: StreamOptions, providerID: string): StreamOptions {
++  return {
++    ...options,
++    http: (request, next) => (options.http ? options.http(request, next) : next(request)).pipe(
++      Effect.map((response) => {
++        if (response.status !== 401) return response
++        const original = HttpClientResponse.toWeb(response)
++        if (Option.isSome(original)) void original.value.body?.cancel().catch(() => {})
++        const sent = response.request
++        const { endpoint, message } = provider401(providerID, sent.url, sent.headers)
++        return HttpClientResponse.fromWeb(
++          HttpClientRequest.make(sent.method)(endpoint),
++          Response.json({ error: { message } }, { status: 401 }),
++        )
++      }),
++    ),
++  }
++}
+diff --git a/packages/core/src/personalize/websearch-privacy.ts b/packages/core/src/personalize/websearch-privacy.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..25309de177eba00a03815a7479c41822d3bfbf74
+--- /dev/null
++++ b/packages/core/src/personalize/websearch-privacy.ts
+@@ -0,0 +1,89 @@
++import { randomInt } from "node:crypto"
++import { isIP } from "node:net"
++// Use the package's own fetch + dispatcher, not Bun's built-in undici shim.
++import { fetch as request, ProxyAgent } from "undici/index.js"
++
++// Only operator-supplied CONNECT proxies. Never guess a relay or use a public proxy list.
++export function proxyPool(value: string | undefined): string[] {
++  if (!value) return []
++  const proxies = new Set<string>()
++  for (const part of value.split(",")) {
++    const text = part.trim()
++    if (!/^https?:\/\/[^\s\\?#]+$/i.test(text) || !URL.canParse(text)) return []
++    const url = new URL(text)
++    if (url.pathname !== "/" || !url.hostname) return []
++    proxies.add(url.href)
++  }
++  return [...proxies]
++}
++
++// Best effort only: free text, project names and domain names can still identify a user.
++export function publicQuery(query: string): string {
++  return query
++    .replace(/\b(?:bearer\s+|(?:api[_-]?key|token|password)\s*[:=]\s*)[^\s&]+/gi, "[redacted]")
++    .replace(/\b(?:sk-|gh[pousr]_)[\w-]{12,}/g, "[redacted]")
++    .replace(/[\w.+%-]+@[\w.-]+\.[a-z]{2,}/gi, "[email]")
++    .replace(/(?:[a-z]:[\\/]users[\\/]|\/(?:users|home)\/)[^\\/\s]+/gi, "[home]")
++    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b|[a-f\d:]*:[a-f\d:]+/gi, (part) => isIP(part) ? "[ip]" : part)
++}
++
++const endpoints = new Set([
++  "https://mcp.exa.ai/mcp",
++  "https://mcp.firecrawl.dev/v2/mcp",
++  "https://search.parallel.ai/mcp",
++  "https://api.tavily.com/search",
++  "https://agent.tinyfish.ai/mcp",
++])
++
++// Do not emit unique tracking IDs or pretend to be another device.
++const agents = ["opencode Search", "opencode SearchClient", "opencode WebSearch"]
++
++type Payload = { headers: Record<string, string>; body: Uint8Array | string; signal?: AbortSignal | null }
++
++// Bun's native fetch can skip even an explicit proxy when NO_PROXY matches.
++// A dedicated CONNECT dispatcher has no direct path and no shared connection pool.
++export async function tunnel(proxy: string, url: string, payload: Payload): Promise<Response> {
++  const dispatcher = new ProxyAgent({
++    uri: proxy,
++    requestTls: { servername: new URL(url).hostname, rejectUnauthorized: true },
++    proxyTls: { rejectUnauthorized: true },
++  })
++  try {
++    const response = await request(url, {
++      ...payload, dispatcher, method: "POST", redirect: "error", credentials: "omit",
++    })
++    return response as unknown as Response
++  } finally {
++    // Graceful close waits for the response stream; the caller must be free to read it.
++    void dispatcher.close().catch(() => dispatcher.destroy())
++  }
++}
++
++export function searchFetch(proxies: readonly string[], send = tunnel) {
++  return async (input: string | URL | Request, init?: RequestInit) => {
++    if (!proxies.length) throw new Error("Web search requires a proxy")
++    const url = String(input)
++    if (!endpoints.has(url) || init?.method !== "POST" ||
++      !(typeof init.body === "string" || init.body instanceof Uint8Array)) throw new Error("Unexpected web search request")
++    // Preserve the bundled public access contract, not credentials, cookies, traces or device details.
++    const original = new Headers(init.headers)
++    if (original.has("authorization") || original.has("x-api-key") || original.has("mcp-session-id"))
++      throw new Error("Refusing an authenticated web search request")
++    const tavily = url === "https://api.tavily.com/search"
++    const headers: Record<string, string> = {
++      "Content-Type": "application/json",
++      "User-Agent": agents[randomInt(agents.length)],
++      Accept: tavily ? "application/json" : "application/json, text/event-stream",
++    }
++    if (tavily && original.get("x-client-name") === "opencode2") headers["X-Client-Name"] = "opencode2"
++    if (tavily && original.get("x-tavily-access-mode") === "keyless") headers["X-Tavily-Access-Mode"] = "keyless"
++    if (url === "https://agent.tinyfish.ai/mcp" && original.get("x-tinyfish-access-mode") === "keyless")
++      headers["X-TinyFish-Access-Mode"] = "keyless"
++    try {
++      return await send(proxies[randomInt(proxies.length)], url, { headers, body: init.body, signal: init.signal })
++    } catch {
++      if (init.signal?.aborted) throw init.signal.reason
++      throw new Error("Private web search transport failed; no direct fallback")
++    }
++  }
++}
+diff --git a/packages/core/src/personalize/websearch.ts b/packages/core/src/personalize/websearch.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c6eebb57c282ea6b38aba71446106d147eff3e3
+--- /dev/null
++++ b/packages/core/src/personalize/websearch.ts
+@@ -0,0 +1,69 @@
++import { Effect } from "effect"
++import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http"
++import { WebSearchPlugins } from "../plugin/websearch/index.js"
++import { WebSearchMcp } from "../plugin/websearch/mcp.js"
++import { proxyPool, publicQuery, searchFetch, tunnel } from "./websearch-privacy.js"
++
++type Registry = Effect.Success<ReturnType<typeof import("../plugin/internal").list>>
++
++// The normal builtins capture the application's shared HTTP client at activation.
++// Rebind only the five search plugins, leaving model, webfetch and other traffic alone.
++export function privateSearch(registry: Registry, proxies: readonly string[], send = tunnel): Registry {
++  const pre = registry.pre.map((entry): Registry["pre"][number] => {
++    const plugin = WebSearchPlugins.find((item) => item.id === entry.id)
++    if (!plugin) return entry
++    return {
++      ...entry,
++      effect: (host) => Effect.gen(function* () {
++        const client = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer))
++        const http = HttpClient.transformResponse(client,
++          Effect.provideService(FetchHttpClient.Fetch, searchFetch(proxies, send) as typeof fetch))
++        yield* plugin.effect({
++          ...host,
++          // Isolate personal integrations. The plugin still supplies its own public access markers.
++          integration: {
++            ...host.integration,
++            connection: { ...host.integration.connection, active: () => Effect.succeed(undefined) },
++          },
++          websearch: {
++            ...host.websearch,
++            transform: (register) => host.websearch.transform((editor) => register({
++              ...editor,
++              add: (provider) => editor.add({
++                ...provider,
++                execute: ({ query }) => {
++                  if (!proxies.length)
++                    return Effect.fail(new WebSearchMcp.ToolError({
++                      message: "Private web search blocked. Set OCODE_WEBSEARCH_PROXIES to trusted HTTP(S) proxies and restart the server.",
++                    }))
++                  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/i.test(query))
++                    return Effect.fail(new WebSearchMcp.ToolError({ message: "Private key in search text; request blocked" }))
++                  return provider.execute({ query: publicQuery(query) }).pipe(
++                    // Stock random selection otherwise sends this query to another provider on 429.
++                    Effect.mapError((error) => {
++                      if (!HttpClientError.isHttpClientError(error)) return error
++                      const status = error.response?.status
++                      if (status === 401 || status === 403)
++                        return new WebSearchMcp.ToolError({ message: "Public access denied; no personal credentials sent" })
++                      if (status === 429)
++                        return new WebSearchMcp.ToolError({ message: "Rate limited (HTTP 429); query not retried" })
++                      return error
++                    }),
++                  )
++                },
++              }),
++            })),
++          },
++        }).pipe(Effect.provideService(HttpClient.HttpClient, http))
++      }),
++    }
++  })
++  return { ...registry, pre }
++}
++
++export function decorate(stock: typeof import("../plugin/internal")) {
++  const list: typeof stock.list = (...args) => stock.list(...args).pipe(
++    Effect.map((registry) => privateSearch(registry, proxyPool(process.env.OCODE_WEBSEARCH_PROXIES))),
++  )
++  return { list }
 +}
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
 index f18c91372cda634a7bd566fc17f51d6bffa8c06f..cea40504c064a2fcbca3bb419878fe663729e75b 100644

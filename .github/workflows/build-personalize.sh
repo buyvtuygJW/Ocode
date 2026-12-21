@@ -284,6 +284,8 @@ run_patch_tests() {
     .personalize/startup-ownership.test.mjs
     .personalize/startup-recovery.test.mjs
     .personalize/storage-diagnostic.test.mjs
+    .personalize/websearch.test.mjs
+    .personalize/provider-auth.test.mjs
     .personalize/connection-backoff.test.mjs
   )
   for f in "${owned_tests[@]}"; do
@@ -306,6 +308,8 @@ run_patch_tests() {
       ../../.personalize/startup-ownership.test.mjs \
       ../../.personalize/startup-recovery.test.mjs \
       ../../.personalize/storage-diagnostic.test.mjs \
+      ../../.personalize/websearch.test.mjs \
+      ../../.personalize/provider-auth.test.mjs \
       ../../.personalize/connection-backoff.test.mjs); then
     echo "ERROR: lifetime/context/title regressions FAILED -- refusing to build this ref"
     return 1
