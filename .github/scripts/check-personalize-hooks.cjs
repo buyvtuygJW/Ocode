@@ -276,7 +276,8 @@ function integrationLedger(patches) {
 }
 
 function moduleBoundaries(patches) {
-  const targets = new Set();
+  // One shim can compose optional features, but cannot hide duplicate registrations.
+  const targets = new Map();
   for (const [name, text] of Object.entries(patches)) {
     for (const section of String(text).replaceAll('\r\n', '\n').split(/(?=^diff --git )/m)) {
       if (!section.startsWith('diff --git ')) continue;
@@ -288,11 +289,16 @@ function moduleBoundaries(patches) {
       if (!Array.isArray(manifest?.modules)) throw new Error(`${file} must contain a modules array`);
       for (const entry of manifest.modules) {
         if (typeof entry?.target !== 'string') throw new Error(`${file} entry without a target`);
-        targets.add(safePath(file, entry.target));
+        const target = safePath(file, entry.target);
+        const owners = targets.get(target) ?? new Set();
+        if (owners.has(file)) throw new Error(`Release rejected: duplicate target ${target} in ${file}`);
+        owners.add(file);
+        if (owners.size > 3) throw new Error(`Release rejected: more than 3 manifest registrations for ${target}`);
+        targets.set(target, owners);
       }
     }
   }
-  return [...targets].sort();
+  return [...targets.keys()].sort();
 }
 
 function verifyTitle(text, upstream, expected = TITLE_SHA256) {

@@ -1235,10 +1235,10 @@ index 0000000000000000000000000000000000000000..d3da95e10bd09fbd15b8986406a03e20
 +})
 diff --git a/.personalize/manifest.json b/.personalize/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f63adf2f8ec22ae6c3b8163ede6660392b4a91f3
+index 0000000000000000000000000000000000000000..ebe92982f7e67909a917bacd20bce012d15b8057
 --- /dev/null
 +++ b/.personalize/manifest.json
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,31 @@
 +{
 +  "modules": [
 +    { "target": "packages/cli/src/index.ts", "before": ["packages/cli/src/personalize/bootstrap.ts"] },
@@ -1249,7 +1249,6 @@ index 0000000000000000000000000000000000000000..f63adf2f8ec22ae6c3b8163ede666039
 +    { "target": "packages/core/src/database/database.ts", "factory": "packages/core/src/personalize/database.ts", "exports": ["layer", "configured", "node"] },
 +    { "target": "packages/core/src/database/v1-migration.bun.ts", "factory": "packages/core/src/personalize/v1-migration.ts", "exports": ["run", "layer"] },
 +    { "target": "packages/core/src/plugin/internal.ts", "factory": "packages/core/src/personalize/skill.ts", "exports": ["list"] },
-+    { "target": "packages/core/src/plugin/internal.ts", "factory": "packages/core/src/personalize/websearch.ts", "exports": ["list"] },
 +    { "target": "packages/core/src/plugin/hooks.ts", "factory": "packages/core/src/personalize/hooks.ts", "exports": ["node"] },
 +    { "target": "packages/core/src/model-resolver.ts", "factory": "packages/core/src/personalize/model-resolver.ts", "exports": ["node"] },
 +    { "target": "packages/core/src/repository-cache.ts", "factory": "packages/core/src/personalize/repository-cache.ts", "exports": ["node"] },
@@ -2041,16 +2040,17 @@ index 0000000000000000000000000000000000000000..8fef3b9bf6f2c99e332d08b4d7f84867
 +}
 diff --git a/packages/core/src/personalize/model-request.ts b/packages/core/src/personalize/model-request.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c0b6475149070daf912d013ef525a3e13e1d5b15
+index 0000000000000000000000000000000000000000..b5e5002c055668cea9702daef50e99b54dfc25fc
 --- /dev/null
 +++ b/packages/core/src/personalize/model-request.ts
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,59 @@
 +import { canonicalMessages, copyWith } from "./content"
 +import { personaLead, stripStockIdentity } from "./persona"
 +import { Context, Effect, Layer } from "effect"
 +import { capRequest } from "./output-request"
 +import { providerOptions } from "./provider-auth"
 +import { withDecayPolicy } from "./decay-policy"
++import type { Input, Prepared } from "../session/model-request"
 +type SystemBlock = ReturnType<typeof import("../session/model-request").baseTranscript>["system"][number]
 +
 +export function personalizeSystem(system: readonly SystemBlock[]): SystemBlock[] {
@@ -2086,21 +2086,19 @@ index 0000000000000000000000000000000000000000..c0b6475149070daf912d013ef525a3e1
 +
 +  const node = stock.node.mapLayer((layer) => layer.pipe(Layer.flatMap((context) => {
 +    const service = Context.get(context, stock.Service)
-+    type Interface = import("../session/model-request").Interface
-+    const primary: Interface["primary"] = (input) => service.primary(input).pipe(Effect.map((value) => ({
-+      ...value, options: providerOptions(value.options, input.model.ref.providerID),
-+      request: capRequest(value.request, input.model, input.inputTokens && Math.max(input.inputTokens.measured, input.inputTokens.estimated)),
-+    })))
-+    const compaction: Interface["compaction"] = (input) => service.compaction(input).pipe(Effect.map((value) => ({
-+      ...value, options: providerOptions(value.options, input.model.ref.providerID), request: capRequest(value.request, input.model),
-+    })))
-+    const generate: Interface["generate"] = (input) => service.generate(input).pipe(Effect.map((value) => ({
-+      ...value, options: providerOptions(value.options, input.model.ref.providerID), request: capRequest(value.request, input.model),
-+    })))
-+    const title: Interface["title"] = (input) => service.title(input).pipe(Effect.map((value) => ({
-+      ...value, options: providerOptions(value.options, input.model.ref.providerID), request: capRequest(value.request, input.model),
-+    })))
-+    return Layer.succeed(stock.Service, { ...service, primary, compaction, generate, title })
++    const wrap = <Event>(prepare: (input: Input) => Effect.Effect<Prepared<Event>>, primary = false) =>
++      (input: Input) => prepare(input).pipe(Effect.map((value) => {
++        const tokens = primary ? input.inputTokens : undefined
++        return {
++          ...value,
++          options: providerOptions(value.options, input.model.ref.providerID),
++          request: capRequest(value.request, input.model, tokens && Math.max(tokens.measured, tokens.estimated)),
++        }
++      }))
++    return Layer.succeed(stock.Service, {
++      ...service, primary: wrap(service.primary, true), compaction: wrap(service.compaction),
++      generate: wrap(service.generate), title: wrap(service.title),
++    })
 +  })))
 +
 +  return { baseTranscript, unsupportedParts, node }
@@ -2357,10 +2355,10 @@ index 0000000000000000000000000000000000000000..c66aee1f30734015a6d0f4b26d6b2067
 +}
 diff --git a/packages/core/src/personalize/skill.ts b/packages/core/src/personalize/skill.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..415cca36665e9be09071371b56031c2428dc5bb5
+index 0000000000000000000000000000000000000000..de20efe31b5d0c67e19ce76310c764bd76043bbe
 --- /dev/null
 +++ b/packages/core/src/personalize/skill.ts
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,32 @@
 +export * as PersonalizeSkill from "./skill"
 +
 +import path from "node:path"
@@ -2370,6 +2368,7 @@ index 0000000000000000000000000000000000000000..415cca36665e9be09071371b56031c24
 +import { Skill } from "../skill"
 +import { AbsolutePath } from "../schema"
 +import { registerAfter } from "./plugin-registration"
++import { privateSearch } from "./websearch"
 +import template from "../plugin/skill/playwright-depth.md" with { type: "text" }
 +
 +export const PlaywrightDepthCachePath = path.join(Global.Path.state, "playwright-depth-cache.json")
@@ -2388,7 +2387,7 @@ index 0000000000000000000000000000000000000000..415cca36665e9be09071371b56031c24
 +
 +export function decorate(stock: typeof import("../plugin/internal")) {
 +  const list: typeof stock.list = (...args) => stock.list(...args).pipe(
-+    Effect.map((registry) => registerAfter(registry, "opencode.skill", Plugin)),
++    Effect.map((registry) => privateSearch(registerAfter(registry, "opencode.skill", Plugin))),
 +  )
 +  return { list }
 +}
@@ -15372,10 +15371,10 @@ index 0000000000000000000000000000000000000000..8a4d4b207701562d48f9b26ae6ceb2d8
 +})
 diff --git a/.personalize/websearch.test.mjs b/.personalize/websearch.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f30deb7d7bdb92190d4b41bfc2019184062268d
+index 0000000000000000000000000000000000000000..39a5c5ef2b927264989e9b9238e74e5c1131a15f
 --- /dev/null
 +++ b/.personalize/websearch.test.mjs
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,137 @@
 +import "./node-typescript.mjs"
 +import assert from "node:assert/strict"
 +import { test } from "node:test"
@@ -15398,13 +15397,14 @@ index 0000000000000000000000000000000000000000..3f30deb7d7bdb92190d4b41bfc201918
 +  const init = { method: "POST", body: "{}" }
 +  let calls = 0
 +  const fail = async () => { calls++; throw new Error("private proxy name") }
-+  await assert.rejects(searchFetch([], fail)(url, init), /requires a proxy/)
-+  for (const dest of [url + "?exaApiKey=key", "http://mcp.exa.ai/mcp", "https://other.invalid/"])
-+    await assert.rejects(searchFetch(relays, fail)(dest, init), /Unexpected/)
++  const exa = searchFetch("opencode.websearch.exa", relays, fail)
++  await assert.rejects(searchFetch("opencode.websearch.exa", [], fail)(url, init), /requires a proxy/)
++  for (const dest of [url + "?exaApiKey=key", "http://mcp.exa.ai/mcp", "https://other.invalid/", "https://api.tavily.com/search"])
++    await assert.rejects(exa(dest, init), /Unexpected/)
 +  for (const key of ["Authorization", "X-API-Key", "Mcp-Session-Id"])
-+    await assert.rejects(searchFetch(relays, fail)(url, { ...init, headers: { [key]: "secret" } }), /authenticated/)
++    await assert.rejects(exa(url, { ...init, headers: { [key]: "secret" } }), /authenticated/)
 +  assert.equal(calls, 0)
-+  await assert.rejects(searchFetch(relays, fail)(url, init), /no direct fallback/)
++  await assert.rejects(exa(url, init), /no direct fallback/)
 +  assert.equal(calls, 1)
 +})
 +
@@ -15416,10 +15416,10 @@ index 0000000000000000000000000000000000000000..3f30deb7d7bdb92190d4b41bfc201918
 +
 +async function providers(pool, send) {
 +  const entries = ids.map((id) => ({ id: `opencode.websearch.${id}` }))
-+  const other = { id: "opencode.tool.webfetch" }
-+  const stock = { pre: [other, ...entries], post: [] }
++  const other = [{ id: "opencode.tool.webfetch" }, { id: "opencode.websearch.custom" }]
++  const stock = { pre: [...other, ...entries], post: [] }
 +  const registry = privateSearch(stock, pool, send)
-+  assert.equal(registry.pre[0], other)
++  other.forEach((entry, i) => assert.equal(registry.pre[i], entry))
 +  assert.equal(registry.post, stock.post)
 +  const registered = new Map()
 +  const transform = (editor) => (apply) => Effect.sync(() => apply(editor))
@@ -15431,7 +15431,7 @@ index 0000000000000000000000000000000000000000..3f30deb7d7bdb92190d4b41bfc201918
 +    },
 +    websearch: { transform: transform({ add(provider) { registered.set(provider.id, provider) } }) },
 +  }
-+  for (const entry of registry.pre.slice(1)) await Effect.runPromise(Effect.scoped(entry.effect(host)))
++  for (const entry of registry.pre.slice(other.length)) await Effect.runPromise(Effect.scoped(entry.effect(host)))
 +  assert.deepEqual([...registered.keys()], ids)
 +  return registered
 +}
@@ -15564,10 +15564,10 @@ index 0000000000000000000000000000000000000000..321b4fa26e88aae0791910468a600200
 +}
 diff --git a/packages/core/src/personalize/websearch-privacy.ts b/packages/core/src/personalize/websearch-privacy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..25309de177eba00a03815a7479c41822d3bfbf74
+index 0000000000000000000000000000000000000000..2ab766a689cbae944fd62113578fb8ddb6919fc6
 --- /dev/null
 +++ b/packages/core/src/personalize/websearch-privacy.ts
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,90 @@
 +import { randomInt } from "node:crypto"
 +import { isIP } from "node:net"
 +// Use the package's own fetch + dispatcher, not Bun's built-in undici shim.
@@ -15597,12 +15597,12 @@ index 0000000000000000000000000000000000000000..25309de177eba00a03815a7479c41822
 +    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b|[a-f\d:]*:[a-f\d:]+/gi, (part) => isIP(part) ? "[ip]" : part)
 +}
 +
-+const endpoints = new Set([
-+  "https://mcp.exa.ai/mcp",
-+  "https://mcp.firecrawl.dev/v2/mcp",
-+  "https://search.parallel.ai/mcp",
-+  "https://api.tavily.com/search",
-+  "https://agent.tinyfish.ai/mcp",
++export const endpoints: ReadonlyMap<string, string> = new Map([
++  ["opencode.websearch.exa", "https://mcp.exa.ai/mcp"],
++  ["opencode.websearch.firecrawl", "https://mcp.firecrawl.dev/v2/mcp"],
++  ["opencode.websearch.parallel", "https://search.parallel.ai/mcp"],
++  ["opencode.websearch.tavily", "https://api.tavily.com/search"],
++  ["opencode.websearch.tinyfish", "https://agent.tinyfish.ai/mcp"],
 +])
 +
 +// Do not emit unique tracking IDs or pretend to be another device.
@@ -15629,17 +15629,18 @@ index 0000000000000000000000000000000000000000..25309de177eba00a03815a7479c41822
 +  }
 +}
 +
-+export function searchFetch(proxies: readonly string[], send = tunnel) {
++export function searchFetch(plugin: string, proxies: readonly string[], send = tunnel) {
++  const endpoint = endpoints.get(plugin)
 +  return async (input: string | URL | Request, init?: RequestInit) => {
 +    if (!proxies.length) throw new Error("Web search requires a proxy")
 +    const url = String(input)
-+    if (!endpoints.has(url) || init?.method !== "POST" ||
++    if (url !== endpoint || init?.method !== "POST" ||
 +      !(typeof init.body === "string" || init.body instanceof Uint8Array)) throw new Error("Unexpected web search request")
 +    // Preserve the bundled public access contract, not credentials, cookies, traces or device details.
 +    const original = new Headers(init.headers)
 +    if (original.has("authorization") || original.has("x-api-key") || original.has("mcp-session-id"))
 +      throw new Error("Refusing an authenticated web search request")
-+    const tavily = url === "https://api.tavily.com/search"
++    const tavily = plugin === "opencode.websearch.tavily"
 +    const headers: Record<string, string> = {
 +      "Content-Type": "application/json",
 +      "User-Agent": agents[randomInt(agents.length)],
@@ -15647,7 +15648,7 @@ index 0000000000000000000000000000000000000000..25309de177eba00a03815a7479c41822
 +    }
 +    if (tavily && original.get("x-client-name") === "opencode2") headers["X-Client-Name"] = "opencode2"
 +    if (tavily && original.get("x-tavily-access-mode") === "keyless") headers["X-Tavily-Access-Mode"] = "keyless"
-+    if (url === "https://agent.tinyfish.ai/mcp" && original.get("x-tinyfish-access-mode") === "keyless")
++    if (plugin === "opencode.websearch.tinyfish" && original.get("x-tinyfish-access-mode") === "keyless")
 +      headers["X-TinyFish-Access-Mode"] = "keyless"
 +    try {
 +      return await send(proxies[randomInt(proxies.length)], url, { headers, body: init.body, signal: init.signal })
@@ -15659,30 +15660,31 @@ index 0000000000000000000000000000000000000000..25309de177eba00a03815a7479c41822
 +}
 diff --git a/packages/core/src/personalize/websearch.ts b/packages/core/src/personalize/websearch.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..8c6eebb57c282ea6b38aba71446106d147eff3e3
+index 0000000000000000000000000000000000000000..5b247c587640d01158b03ec4b45e31513c7ffb5d
 --- /dev/null
 +++ b/packages/core/src/personalize/websearch.ts
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,63 @@
 +import { Effect } from "effect"
 +import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http"
 +import { WebSearchPlugins } from "../plugin/websearch/index.js"
 +import { WebSearchMcp } from "../plugin/websearch/mcp.js"
-+import { proxyPool, publicQuery, searchFetch, tunnel } from "./websearch-privacy.js"
++import { endpoints, proxyPool, publicQuery, searchFetch, tunnel } from "./websearch-privacy.js"
 +
 +type Registry = Effect.Success<ReturnType<typeof import("../plugin/internal").list>>
 +
 +// The normal builtins capture the application's shared HTTP client at activation.
 +// Rebind only the five search plugins, leaving model, webfetch and other traffic alone.
-+export function privateSearch(registry: Registry, proxies: readonly string[], send = tunnel): Registry {
++export function privateSearch(registry: Registry, proxies = proxyPool(process.env.OCODE_WEBSEARCH_PROXIES), send = tunnel): Registry {
 +  const pre = registry.pre.map((entry): Registry["pre"][number] => {
++    if (!endpoints.has(entry.id)) return entry
 +    const plugin = WebSearchPlugins.find((item) => item.id === entry.id)
-+    if (!plugin) return entry
++    if (!plugin) throw new Error(`Missing built-in web search plugin: ${entry.id}`)
 +    return {
 +      ...entry,
 +      effect: (host) => Effect.gen(function* () {
 +        const client = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer))
 +        const http = HttpClient.transformResponse(client,
-+          Effect.provideService(FetchHttpClient.Fetch, searchFetch(proxies, send) as typeof fetch))
++          Effect.provideService(FetchHttpClient.Fetch, searchFetch(entry.id, proxies, send) as typeof fetch))
 +        yield* plugin.effect({
 +          ...host,
 +          // Isolate personal integrations. The plugin still supplies its own public access markers.
@@ -15724,13 +15726,6 @@ index 0000000000000000000000000000000000000000..8c6eebb57c282ea6b38aba71446106d1
 +    }
 +  })
 +  return { ...registry, pre }
-+}
-+
-+export function decorate(stock: typeof import("../plugin/internal")) {
-+  const list: typeof stock.list = (...args) => stock.list(...args).pipe(
-+    Effect.map((registry) => privateSearch(registry, proxyPool(process.env.OCODE_WEBSEARCH_PROXIES))),
-+  )
-+  return { list }
 +}
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
 index f18c91372cda634a7bd566fc17f51d6bffa8c06f..cea40504c064a2fcbca3bb419878fe663729e75b 100644

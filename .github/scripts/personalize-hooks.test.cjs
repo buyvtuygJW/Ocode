@@ -138,6 +138,16 @@ test('manifest boundaries count alongside textual edits to the same upstream fil
     { file: 'upstream/permission.ts', hunks: 0, injections: 1, points: 1 });
 });
 
+test('one registration per target per manifest, at most three across the stack', () => {
+  const target = 'packages/core/src/plugin/internal.ts';
+  const manifest = (name, ...factories) => owned(`.personalize/${name}.json`,
+    JSON.stringify({ modules: factories.map((factory) => ({ target, factory, exports: ['list'] })) }));
+  assert.throws(() => enforceReleaseBudget({ base: manifest('manifest', 'skill.ts', 'websearch.ts') }), /duplicate target/);
+  const stack = { base: manifest('manifest', 'skill.ts'), r: manifest('R', 'tools.ts'), s: manifest('S', 'science.ts') };
+  assert.doesNotThrow(() => enforceReleaseBudget(stack));
+  assert.throws(() => enforceReleaseBudget({ ...stack, x: manifest('X', 'extra.ts') }), /more than 3 manifest registrations/);
+});
+
 test('widened diff context cannot disguise separate integration points', () => {
   const file = 'upstream/widened.ts';
   const changes = Array.from({ length: 4 }, () => '-old\n+new\n').join(' context\n'.repeat(7));

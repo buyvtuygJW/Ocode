@@ -83,6 +83,10 @@ was renamed. A source match is not a passing runtime test.
   and title pins, bootstrap wiring, typechecks, release tests and binary
   probes remain mandatory. Fallback requires a matching tested combination,
   not merely a previously green SHA. Never silently drop a conflicting file.
+- **2026-12-22, C01/A09–A11:** Search shares the base skill wrapper and binds
+  each adapter to its own endpoint. Four session flows share one request wrapper.
+  `personalize-hooks.test.cjs` guards one registration per target per manifest
+  and at most three across manifests. No additional upstream targets.
 - **C02:** Preserve the resolved production SHA through preflight and build.
   Surface the failing SHA and diagnostic. Preserve the support tree and this
   register across two consecutive dev syncs. Verify archive contents, optional
