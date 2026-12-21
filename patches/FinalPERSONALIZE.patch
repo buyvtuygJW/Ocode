@@ -18036,13 +18036,15 @@ index 02ebf2b3cc71ca3573f7be8dd1cd2de706f44920..f4b11723963a9e1eb1de91511b7f71bc
 +    expect(userTexts(s.requests[1])[1]).toBe("Recent exact request ".repeat(180))
  
 diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
-index 20599ede484aa6d39c0e9a73ee615441c2271f89..497bf891e7cc46bc76c7b577b25fb8fbf6235540 100644
+index 8f00743dd85a78ea35b8a346597f332b7822a266..9257b8f066ce880574f4e64905655fa38d894421 100644
 --- a/packages/client/src/solid/data.ts
 +++ b/packages/client/src/solid/data.ts
-@@ -2336,17 +2336,42 @@ export function createData(config: CreateDataInput) {
+@@ -2336,19 +2336,44 @@ export function createData(config: CreateDataInput) {
              const started = deletionEpoch
 -            const list = await api().permission.list({ sessionID }).catch(evictMissing)
 -            if ((deletedAt.get(sessionID) ?? 0) > started) return
+-            // Most synced sessions have nothing pending; storing an empty list still wakes every family reader.
+-            if (list.length === 0 && !store.session.permission[sessionID]?.length) return
 -            setStore("session", "permission", sessionID, list)
 +            // A list can be older than events received while its HTTP request
 +            // was in flight. Replay both asks and settlements over that snapshot.
@@ -18061,6 +18063,8 @@ index 20599ede484aa6d39c0e9a73ee615441c2271f89..497bf891e7cc46bc76c7b577b25fb8fb
 +                if (request) pending.set(id, request)
 +                else pending.delete(id)
 +              }
++              // Avoid waking family readers only if the merged list and the store are both empty.
++              if (!pending.size && !store.session.permission[sessionID]?.length) return
 +              setStore("session", "permission", sessionID, [...pending.values()])
 +            } finally {
 +              off()
