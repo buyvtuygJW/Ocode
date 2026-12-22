@@ -43,10 +43,10 @@ index 000000000..33bca818e
 +}
 diff --git a/packages/core/src/plugin/personalize.ts b/packages/core/src/plugin/personalize.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0140086a8a4cf1f39c82e143e2eec0a8efbbcdda
+index 0000000000000000000000000000000000000000..81b9fec023629ba381ace66b6d4daf093a39baa1
 --- /dev/null
 +++ b/packages/core/src/plugin/personalize.ts
-@@ -0,0 +1,1033 @@
+@@ -0,0 +1,1045 @@
 +export * as PersonalizePlugin from "./personalize.js"
 +
 +// ============================================================================
@@ -70,6 +70,8 @@ index 0000000000000000000000000000000000000000..0140086a8a4cf1f39c82e143e2eec0a8
 +import { Cron, DateTime, Effect } from "effect"
 +import path from "path"
 +import { randomUUID } from "node:crypto"
++import { promisify } from "node:util"
++import { gzip, gunzip, zstdCompress, zstdDecompress } from "node:zlib"
 +import { lstat, open, writeFile } from "node:fs/promises"
 +import { AI, Message, type RequestOptions } from "@opencode/ai/effect"
 +import { HttpClientRequest } from "effect/http"
@@ -441,20 +443,27 @@ index 0000000000000000000000000000000000000000..0140086a8a4cf1f39c82e143e2eec0a8
 +// This boundary runs AFTER route headers and transport authentication. Keep
 +// auth/routing headers (Authorization, x-api-key, chatgpt-account-id, etc.).
 +// Opt-in trace ids are random correlation ids, never local session identifiers.
-+export function councilMemberWire(
++export async function councilMemberWire(
 +  request: HttpClientRequest.HttpClientRequest,
 +  trace?: { origin: string; id: string },
-+): HttpClientRequest.HttpClientRequest {
++): Promise<HttpClientRequest.HttpClientRequest> {
 +  let result = request
 +  for (const key of Object.keys(request.headers)) {
 +    if (memberHeader(key)) result = HttpClientRequest.removeHeader(result, key)
 +  }
-+  if (request.body._tag === "Uint8Array" && request.body.contentType.includes("json")) {
-+    const body = JSON.parse(new TextDecoder().decode(request.body.body))
-+    if (body && typeof body === "object" && !Array.isArray(body)) {
++  if (request.body._tag === "Uint8Array" && request.body.contentType.toLowerCase().includes("json")) {
++    // The provider already compressed the JSON. Inspect it, but only re-encode changed bodies.
++    const encoding = request.headers["content-encoding"]?.trim().toLowerCase() ?? "identity"
++    const codec = encoding === "gzip" ? { decode: promisify(gunzip), encode: promisify(gzip) }
++      : encoding === "zstd" ? { decode: promisify(zstdDecompress), encode: promisify(zstdCompress) } : undefined
++    if (!codec && encoding !== "identity") throw new Error("Unsupported council request encoding")
++    const bytes = codec ? await codec.decode(request.body.body) : request.body.body
++    const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
++    if (body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).some(memberIdentifier)) {
++      const clean = JSON.stringify(memberFields(body))
 +      result = HttpClientRequest.bodyUint8Array(
 +        result,
-+        new TextEncoder().encode(JSON.stringify(memberFields(body))),
++        codec ? await codec.encode(clean) : new TextEncoder().encode(clean),
 +        request.body.contentType,
 +      )
 +      result = HttpClientRequest.removeHeader(result, "content-length")
@@ -555,7 +564,10 @@ index 0000000000000000000000000000000000000000..0140086a8a4cf1f39c82e143e2eec0a8
 +        })
 +      }
 +      return yield* complete(request, {
-+        http: (wire, next) => Effect.suspend(() => next(councilMemberWire(wire, trace))),
++        http: (wire, next) => Effect.tryPromise({
++          try: () => councilMemberWire(wire, trace),
++          catch: () => new Error("Council member request blocked: invalid JSON or unsupported content encoding"),
++        }).pipe(Effect.flatMap(next)),
 +      })
 +    })
 +
@@ -1082,10 +1094,10 @@ index 0000000000000000000000000000000000000000..0140086a8a4cf1f39c82e143e2eec0a8
 +})
 diff --git a/.personalize/legacy.test.mjs b/.personalize/legacy.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..69b272ea25fc78c4c54fda74acd04edfd8283bef
+index 0000000000000000000000000000000000000000..fa883f108a9d707b0098c255a4f1870332ec90f8
 --- /dev/null
 +++ b/.personalize/legacy.test.mjs
-@@ -0,0 +1,1306 @@
+@@ -0,0 +1,1340 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
 +import { writeFile as realWriteFile, readFile as realReadFile, mkdir, lstat as realLstat, open } from "node:fs/promises"
@@ -1095,6 +1107,8 @@ index 0000000000000000000000000000000000000000..69b272ea25fc78c4c54fda74acd04edf
 +import { test } from "node:test"
 +import { pathToFileURL } from "node:url"
 +import { randomUUID } from "node:crypto"
++import { promisify } from "node:util"
++import { gzip, gunzip, zstdCompress, zstdDecompress } from "node:zlib"
 +
 +// Bun 1.4 does not export Node's stripTypeScriptTypes. Do not link that named
 +// export before selecting the runtime; Bun uses its own TypeScript transpiler.
@@ -1187,6 +1201,8 @@ index 0000000000000000000000000000000000000000..69b272ea25fc78c4c54fda74acd04edf
 +  path,
 +  effect: { Cron, DateTime, Effect: { ...Effect, logInfo: (...args) => Effect.sync(() => { localLogs.push(args) }) } },
 +  "node:crypto": { randomUUID },
++  "node:util": { promisify },
++  "node:zlib": { gzip, gunzip, zstdCompress, zstdDecompress },
 +  "node:fs/promises": { writeFile: (...args) => writeFile(...args), lstat: (...args) => lstat(...args), open },
 +  "../environment/index.js": { Environment },
 +  "../file-access.js": { FileAccess },
@@ -1921,18 +1937,48 @@ index 0000000000000000000000000000000000000000..69b272ea25fc78c4c54fda74acd04edf
 +  }
 +})
 +
-+test("real HTTP request boundary strips late identifiers and debug headers but leaves auth and prompt JSON intact", () => {
++test("real HTTP request boundary strips late identifiers and debug headers but leaves auth and prompt JSON intact", async () => {
 +  const content = { model: "fixture", session_id: "local", prompt_cache_key: "local", user: "local", metadata: { session: "local" }, previous_response_id: "local", messages: [{ role: "user", content: '{"user":"content-not-metadata"}' }] }
 +  const wire = HttpClientRequest.bodyUint8Array(HttpClientRequest.setHeaders(HttpClientRequest.post("https://provider.invalid/v1/responses"), {
 +    Authorization: "Bearer fixture", "x-api-key": "api-fixture", "chatgpt-account-id": "account-fixture", "x-opencode-session": "local", session_id: "local", "x-request-id": "local", traceparent: "local", "x-pxpipe-debug": "1", "x-pxpipe-local-session": "local", "content-length": "99999",
 +  }), new TextEncoder().encode(JSON.stringify(content)), "application/json")
-+  const clean = legacy.councilMemberWire(wire)
++  const clean = await legacy.councilMemberWire(wire)
 +  assert.equal(clean.headers.authorization, "Bearer fixture")
 +  assert.equal(clean.headers["x-api-key"], "api-fixture")
 +  assert.equal(clean.headers["chatgpt-account-id"], "account-fixture")
 +  for (const key of ["x-opencode-session", "session_id", "x-request-id", "traceparent", "x-pxpipe-debug", "x-pxpipe-local-session", "content-length"]) assert.equal(clean.headers[key], undefined)
 +  assert.deepEqual(JSON.parse(new TextDecoder().decode(clean.body.body)), { model: "fixture", messages: content.messages })
 +  assert.equal(wire.headers["x-pxpipe-debug"], "1")
++})
++
++test("council debate scrubs compressed JSON without changing encoding, auth or prompt content", async () => {
++  const h = await harness()
++  await h.call("council", { question: "Q", members, strategy: "debate", rounds: 2 })
++  const messages = [{ role: "user", content: '{"session_id":"prompt text"}' }]
++  for (const [encoding, encode, decode] of [["gzip", gzip, gunzip], ["zstd", zstdCompress, zstdDecompress]]) {
++    const bytes = await promisify(encode)(JSON.stringify({ messages, session_id: "private", metadata: { id: "private" } }))
++    const wire = HttpClientRequest.bodyUint8Array(HttpClientRequest.setHeaders(HttpClientRequest.post("https://provider.invalid/"), {
++      "content-encoding": encoding, authorization: "Bearer fixture", "x-opencode-session": "private",
++    }), bytes, "application/json")
++    const clean = await Effect.runPromise(h.memberRequests[0].transport.http(wire, (request) => Effect.succeed(request)))
++    assert.equal(clean.headers["content-encoding"], encoding)
++    assert.equal(clean.headers.authorization, "Bearer fixture")
++    assert.equal(clean.headers["x-opencode-session"], undefined)
++    assert.equal(clean.headers["content-length"], undefined)
++    assert.deepEqual(JSON.parse((await promisify(decode)(clean.body.body)).toString()), { messages })
++    assert.equal((await legacy.councilMemberWire(clean)).body, clean.body)
++  }
++})
++
++test("council blocks corrupt or unsupported JSON without forwarding it or exposing the body", async () => {
++  const h = await harness()
++  await h.call("council", { question: "Q", members, strategy: "compare" })
++  for (const encoding of ["gzip", "zstd", "unknown", "identity"]) {
++    const wire = HttpClientRequest.bodyText(HttpClientRequest.setHeader(HttpClientRequest.post("https://provider.invalid/"),
++      "content-encoding", encoding), "private input", "application/json")
++    const failure = await Effect.runPromise(Effect.flip(h.memberRequests[0].transport.http(wire, () => assert.fail("forwarded"))))
++    assert.equal(failure.message, "Council member request blocked: invalid JSON or unsupported content encoding")
++  }
 +})
 +
 +test("owned member actually installs the final HTTP scrubber, with tracing off by default", async () => {
@@ -1949,17 +1995,17 @@ index 0000000000000000000000000000000000000000..69b272ea25fc78c4c54fda74acd04edf
 +  assert.equal(forwarded.headers.session_id, undefined)
 +})
 +
-+test("proxy-only tracing requires explicit loopback origin; remote, credentialled and malformed origins are rejected", () => {
++test("proxy-only tracing requires explicit loopback origin; remote, credentialled and malformed origins are rejected", async () => {
 +  for (const value of [undefined, "", "1", "https://provider.invalid", "http://user:password@127.0.0.1:47821", "http://127.0.0.1:47821/path", "http://127.0.0.1:47821/?token=secret"]) assert.equal(legacy.councilTraceOrigin(value), undefined)
 +  assert.equal(legacy.councilTraceOrigin("http://127.0.0.1:47821/"), "http://127.0.0.1:47821")
 +  const trace = { origin: "http://127.0.0.1:47821", id: "12345678-1234-4123-8123-123456789abc" }
-+  const local = legacy.councilMemberWire(HttpClientRequest.get(`${trace.origin}/v1/responses`), trace)
++  const local = await legacy.councilMemberWire(HttpClientRequest.get(`${trace.origin}/v1/responses`), trace)
 +  assert.equal(local.headers["x-pxpipe-debug"], "1")
 +  assert.equal(local.headers["x-pxpipe-local-session"], trace.id)
 +  for (const url of ["https://provider.invalid/v1/responses", "http://127.0.0.1:47822/v1/responses"]) {
-+    const remote = legacy.councilMemberWire(HttpClientRequest.get(url), { ...trace, origin: new URL(url).origin })
++    const remote = await legacy.councilMemberWire(HttpClientRequest.get(url), { ...trace, origin: new URL(url).origin })
 +    assert.equal(remote.headers["x-pxpipe-debug"], new URL(url).hostname === "127.0.0.1" ? "1" : undefined)
-+    assert.equal(legacy.councilMemberWire(HttpClientRequest.get(url), trace).headers["x-pxpipe-local-session"], undefined)
++    assert.equal((await legacy.councilMemberWire(HttpClientRequest.get(url), trace)).headers["x-pxpipe-local-session"], undefined)
 +  }
 +})
 +

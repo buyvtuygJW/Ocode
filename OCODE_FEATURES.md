@@ -83,6 +83,11 @@ was renamed. A source match is not a passing runtime test.
   and title pins, bootstrap wiring, typechecks, release tests and binary
   probes remain mandatory. Fallback requires a matching tested combination,
   not merely a previously green SHA. Never silently drop a conflicting file.
+- **2026-12-23, R03/C01:** The council member filter now decodes gzip and
+  zstd before inspecting JSON, re-encoding only changed bodies. Invalid or
+  unsupported encodings fail before dispatch. `legacy.test.mjs` covers
+  encoding, auth and identifier removal. Both debate modes passed two rounds
+  and judging with loopback fixtures, not live providers. No new hooks.
 - **2026-12-23, A11/C01:** Fixed TS2345 in the 401 diagnostic by validating
   the method with Effect. Unknown methods become `POST` only on the synthetic
   request, never on the wire. Four package typechecks passed on `394524c504`;
