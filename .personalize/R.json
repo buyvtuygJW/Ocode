@@ -1,0 +1,6 @@
+{
+  "modules": [
+    { "target": "packages/core/src/plugin/internal.ts", "factory": "packages/core/src/personalize/tools.ts", "exports": ["list", "requirements"] },
+    { "target": "packages/tui/src/component/prompt/autocomplete.tsx", "factory": "packages/tui/src/personalize/council-completion.tsx", "exports": ["Autocomplete"] }
+  ]
+}
