@@ -385,7 +385,7 @@ export type CommandInfo = { name: string; description?: string }
 
 export type RpcOutput = { output?: any }
 
-export type PermissionReply = "once" | "always" | "reject"
+export type PermissionReply = import("@opencode/schema/permission").Permission.Reply
 
 export type PtyID = string
 
@@ -3146,6 +3146,7 @@ export type ConfigEntry =
             | { type: "command"; name: string; command: Array<string> }
         }
         experimental?: {
+          mcp_selection?: string
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
           session_tools?: boolean
@@ -5129,8 +5130,8 @@ export type PermissionGetOutput = { data: PermissionRequest }["data"]
 export type PermissionReplyInput = {
   readonly sessionID: string
   readonly requestID: string
-  readonly decision: "once" | "always" | "reject"
-  readonly message?: string | undefined
+  readonly decision: PermissionReply
+  readonly message?: string | null | undefined
 }
 
 export type PermissionReplyOutput = void
