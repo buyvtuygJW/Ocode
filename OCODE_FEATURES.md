@@ -41,7 +41,7 @@ was renamed. A source match is not a passing runtime test.
 | A08 | Verify explicit call references against the current session; `call_reference` never grants execution. Distinguish denial from missing, ambiguous or contradicted claims. Third strike stops that session/provider/model with one checkpoint; another model/session remains usable. | B: call-claims/ledger, citation-stream; `personalize-call-guard.test.ts`, `Test-V15Binary.mjs` |
 | A09 | Sanitize malformed skill frontmatter without rewriting valid block scalars. Keep built-in Playwright depth skill and per-site state. Stock plugin registration remains live. | B: markdown, skill, plugin-registration; `personalize-plugin-registration.test.ts` |
 | A10 | Exa, Firecrawl, Parallel, Tavily and TinyFish use only a randomly selected trusted CONNECT proxy from `OCODE_WEBSEARCH_PROXIES`; no direct fallback, personal keys or cross-provider retries on 429. Preserve stock public access markers. Queries are only partially masked. Does not cover hosted/custom providers or `webfetch`. | B: websearch, websearch-privacy; `websearch.test.mjs` (local adapters and loopback, not live service access) |
-| A11 | Session model HTTP 401: identify the provider and safe endpoint, label ChatGPT OAuth when indicated, suggest `ocode auth login <provider>`. Never surface the upstream body. Leave managed-server Basic auth, refresh hooks and other statuses alone. | B: provider-auth, model-request, step; `provider-auth.test.mjs` (simulated responses; verify compiled session separately) |
+| A11 | Session model HTTP 401: identify the provider and safe endpoint, label ChatGPT OAuth when indicated, suggest `ocode auth login <provider>`. Never surface the upstream body. Leave managed-server Basic auth, refresh hooks and other statuses alone. | B: provider-auth, model-request, step; `provider-auth.test.mjs` covers hook methods. Compiled `ocode run` verified on loopback; ACP returns its generic auth error. |
 
 ## Permissions, tools and interface
 
@@ -83,6 +83,10 @@ was renamed. A source match is not a passing runtime test.
   and title pins, bootstrap wiring, typechecks, release tests and binary
   probes remain mandatory. Fallback requires a matching tested combination,
   not merely a previously green SHA. Never silently drop a conflicting file.
+- **2026-12-23, A11/C01:** Fixed TS2345 in the 401 diagnostic by validating
+  the method with Effect. Unknown methods become `POST` only on the synthetic
+  request, never on the wire. Four package typechecks passed on `394524c504`;
+  no new upstream edits or hooks. No live provider test.
 - **2026-12-22, C01/A09–A11:** Search shares the base skill wrapper and binds
   each adapter to its own endpoint. Four session flows share one request wrapper.
   `personalize-hooks.test.cjs` guards one registration per target per manifest

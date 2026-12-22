@@ -15309,10 +15309,10 @@ index 0000000000000000000000000000000000000000..3cefbdda22cecbdf1f867055f10896eb
 +}
 diff --git a/.personalize/provider-auth.test.mjs b/.personalize/provider-auth.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8a4d4b207701562d48f9b26ae6ceb2d8de5df8b8
+index 0000000000000000000000000000000000000000..03f781b48ba18671df068af76090cfb9d8de1626
 --- /dev/null
 +++ b/.personalize/provider-auth.test.mjs
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,70 @@
 +import assert from "node:assert/strict"
 +import { test } from "node:test"
 +import { createRequire } from "node:module"
@@ -15345,6 +15345,20 @@ index 0000000000000000000000000000000000000000..8a4d4b207701562d48f9b26ae6ceb2d8
 +  assert.equal(JSON.parse(body).error.message,
 +    'HTTP 401 from https://chatgpt.com/backend-api/codex/responses. Provider "openai" (ChatGPT OAuth) is not logged in or token expired — run: ocode auth login openai')
 +  assert.doesNotMatch(JSON.stringify([result.headers, result.request.url, result.request.headers, body]), /secret|Missing bearer/i)
++})
++
++test("sanitized 401 requests preserve supported methods but discard custom methods from hooks", async () => {
++  for (const [method, expected] of [["PATCH", "PATCH"], ["PROPFIND", "POST"]]) {
++    const sent = HttpClientRequest.fromWeb(new Request(`${request.url}?token=secret`, { method }))
++    const options = providerOptions({ http: (_, next) => next(sent) }, "openai")
++    const result = await Effect.runPromise(options.http(request, (outbound) => {
++      assert.equal(outbound.method, method)
++      return Effect.succeed(HttpClientResponse.fromWeb(outbound, new Response("secret", { status: 401 })))
++    }))
++    assert.equal(result.request.method, expected)
++    assert.equal(result.request.url, request.url)
++    assert.doesNotMatch(await Effect.runPromise(result.text), /secret/)
++  }
 +})
 +
 +test("API keys, custom gateways and invalid IDs are not mislabeled as ChatGPT or turned into shell commands", () => {
@@ -15514,13 +15528,13 @@ index 0000000000000000000000000000000000000000..39a5c5ef2b927264989e9b9238e74e5c
 +})
 diff --git a/packages/core/src/personalize/provider-auth.ts b/packages/core/src/personalize/provider-auth.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..321b4fa26e88aae0791910468a600200514128ac
+index 0000000000000000000000000000000000000000..6edae139dfdf8f690a153f41dc7c409a070a54be
 --- /dev/null
 +++ b/packages/core/src/personalize/provider-auth.ts
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,46 @@
 +import type { StreamOptions } from "@opencode/ai/effect"
 +import { Effect, Option } from "effect"
-+import { HttpClientRequest, HttpClientResponse } from "effect/http"
++import { HttpClientRequest, HttpClientResponse, HttpMethod } from "effect/http"
 +
 +// Gateways may embed keys in paths as well as in userinfo, queries and fragments.
 +const publicPath = /^\/(?:backend-api\/codex\/?|v\d+(?:beta)?\/?)?(?:(?:chat\/completions|responses(?:\/compact)?|messages|completions|models|embeddings|images\/generations)\/?)?$/
@@ -15554,8 +15568,10 @@ index 0000000000000000000000000000000000000000..321b4fa26e88aae0791910468a600200
 +        if (Option.isSome(original)) void original.value.body?.cancel().catch(() => {})
 +        const sent = response.request
 +        const { endpoint, message } = provider401(providerID, sent.url, sent.headers)
++        // Hooks can supply custom verbs. This request is diagnostic only, never sent.
++        const method = HttpMethod.isHttpMethod(sent.method) ? sent.method : "POST"
 +        return HttpClientResponse.fromWeb(
-+          HttpClientRequest.make(sent.method)(endpoint),
++          HttpClientRequest.make(method)(endpoint),
 +          Response.json({ error: { message } }, { status: 401 }),
 +        )
 +      }),
