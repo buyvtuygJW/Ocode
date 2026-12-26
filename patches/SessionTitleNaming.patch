@@ -120,7 +120,7 @@ index d720d1fc7b5dd344400ceac6cd86c6d5203e5050..e2ca9b632b934575e150ce00acfc21dc
 +            title,
            },
 diff --git a/packages/core/test/session-title.test.ts b/packages/core/test/session-title.test.ts
-index 8423c1e395b14185ddcbe160f132756238409f46..c1a329ed51df18193cc039045d1b9f22361bdde1 100644
+index 27ccce10ef21183414e51783c32327caa5f91c5e..f8f91476646759bee2f6cf26cf9c97f0211b60a4 100644
 --- a/packages/core/test/session-title.test.ts
 +++ b/packages/core/test/session-title.test.ts
 @@ -63,3 +63,3 @@ const successfulTitle = () =>
@@ -262,7 +262,7 @@ index 8423c1e395b14185ddcbe160f132756238409f46..c1a329ed51df18193cc039045d1b9f22
 -        { type: "response.output_text.delta", item_id: "final", delta: "Read-only performance investigation" },
 +        { type: "response.output_text.delta", item_id: "final", delta: "Speed" },
          { type: "response.output_item.done", item: { type: "message", id: "final", phase: "final_answer" } },
-@@ -271,498 +290,200 @@ for (const timing of ["start", "end"] as const)
+@@ -271,512 +290,203 @@ for (const timing of ["start", "end"] as const)
          )
 -
 -      const title = yield* SessionTitle.Service
@@ -454,7 +454,7 @@ index 8423c1e395b14185ddcbe160f132756238409f46..c1a329ed51df18193cc039045d1b9f22
 -    id: Model.ID.make("title-model"),
 -    ...(variant ? { variant: Model.VariantID.make(variant) } : {}),
 -  })
--const primaryInfo = (variants: string[]) =>
+-const primaryInfo = (variants: string[], defaultVariant?: string) =>
 -  Model.Info.make({
 +    expect((yield* f.get)?.title).toBe(`${stamp}-${kind === "result" ? "Plug" : "Tree"}`)
 +    if (kind === "result") { expect(requests.length).toBe(0); return }
@@ -469,7 +469,7 @@ index 8423c1e395b14185ddcbe160f132756238409f46..c1a329ed51df18193cc039045d1b9f22
 +  }))
 +}
 +
-+const modelCases: { name: string; small?: Model.Info; variants?: string[]; variant?: string; fail?: boolean;
++const modelCases: { name: string; small?: Model.Info; variants?: string[]; variant?: string; defaultVariant?: string; fail?: boolean;
 +  models: string[]; attempted: string[]; smallSelection?: string }[] = [
 +  { name: "uses a small model from the primary provider", small, models: ["title-small"], attempted: ["none"], smallSelection: "none" },
 +  { name: "falls back to the primary model when the small model fails", small: lowSmall, variant: "high",
@@ -482,6 +482,8 @@ index 8423c1e395b14185ddcbe160f132756238409f46..c1a329ed51df18193cc039045d1b9f22
 +    variant: "high", models: ["title-model"], attempted: ["high"] },
 +  { name: "keeps the primary default variant instead of a low variant that may enable reasoning", variants: ["low", "high"],
 +    models: ["title-model"], attempted: ["default"] },
++  { name: "uses low when the primary default variant ranks above low", variants: ["low", "medium", "high"],
++    defaultVariant: "high", models: ["title-model"], attempted: ["low"] },
 +  { name: "uses the primary none variant from its default variant", variants: ["none", "low", "high"],
 +    models: ["title-model"], attempted: ["none"] },
 +]
@@ -490,7 +492,9 @@ index 8423c1e395b14185ddcbe160f132756238409f46..c1a329ed51df18193cc039045d1b9f22
 +  if (scenario.variants) selectedPrimary = Model.Info.make({
      ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("title-model")),
 -    variants: variants.map((id) => ({ id: Model.VariantID.make(id) })),
+-    ...(defaultVariant ? { experimental: { defaultVariant: Model.VariantID.make(defaultVariant) } } : {}),
 +    variants: scenario.variants.map((id) => ({ id: Model.VariantID.make(id) })),
++    ...(scenario.defaultVariant ? { experimental: { defaultVariant: Model.VariantID.make(scenario.defaultVariant) } } : {}),
    })
 -
 -const titleAttempts = (sessionID: Session.ID, text: string, variant?: string) =>
@@ -601,6 +605,19 @@ index 8423c1e395b14185ddcbe160f132756238409f46..c1a329ed51df18193cc039045d1b9f22
 -      undefined,
 -    )
 -    expect(result.attempted).toEqual(["default"])
+-    expect(result.title).toBe("Generated Title")
+-  }),
+-)
+-
+-it.effect("uses low when the primary default variant ranks above low", () =>
+-  Effect.gen(function* () {
+-    selectedPrimary = primaryInfo(["low", "medium", "high"], "high")
+-    const result = yield* titleAttempts(
+-      Session.ID.make("ses_title_primary_default_high"),
+-      "Default already reasons",
+-      undefined,
+-    )
+-    expect(result.attempted).toEqual(["low"])
 -    expect(result.title).toBe("Generated Title")
 -  }),
 -)

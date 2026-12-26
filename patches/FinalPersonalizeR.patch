@@ -43,7 +43,7 @@ index 000000000..33bca818e
 +}
 diff --git a/packages/core/src/plugin/personalize.ts b/packages/core/src/plugin/personalize.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..81b9fec023629ba381ace66b6d4daf093a39baa1
+index 0000000000000000000000000000000000000000..e18520da4afd5b4af4c370dd3f37512801b382f6
 --- /dev/null
 +++ b/packages/core/src/plugin/personalize.ts
 @@ -0,0 +1,1045 @@
@@ -629,7 +629,7 @@ index 0000000000000000000000000000000000000000..81b9fec023629ba381ace66b6d4daf09
 +    // Tools
 +    // -------------------------------------------------------------------------
 +    yield* ctx.tool.transform((editor) => {
-+      registerSubagentCapabilities(editor, { agents, registry, sessions })
++      registerSubagentCapabilities(editor, { agents, models, registry, sessions })
 +      // ---- distill_session --------------------------------------------------
 +      editor.add({
 +        name: "distill_session",
@@ -2448,15 +2448,16 @@ index 0000000000000000000000000000000000000000..bce92efbbe8e63ee5105bf4e294d67b3
 +import "../../../.personalize/legacy.test.mjs"
 diff --git a/packages/core/src/personalize/subagent-capabilities.ts b/packages/core/src/personalize/subagent-capabilities.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..81080febf5e4ce6d85a8a652cc1cab9e500d7b75
+index 0000000000000000000000000000000000000000..0c90d293237646ea8f050365d94d34c8733dfa94
 --- /dev/null
 +++ b/packages/core/src/personalize/subagent-capabilities.ts
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,148 @@
 +import type { ToolEditor } from "@opencode/plugin/effect/tool"
 +import { Tool } from "@opencode/schema/tool"
 +import { isRecord } from "@opencode/util/record"
 +import { Effect, Schema } from "effect"
 +import type { Agent } from "../agent.js"
++import type { Model } from "../model.js"
 +import { PermissionPolicy } from "../permission/policy.js"
 +import type { Session } from "../session.js"
 +import { SessionSchema } from "../session/schema.js"
@@ -2468,15 +2469,10 @@ index 0000000000000000000000000000000000000000..81080febf5e4ce6d85a8a652cc1cab9e
 +  sessionID: Schema.optionalKey(SessionSchema.ID),
 +})
 +
-+const guidance =
-+  "Effective tools depend on agent configuration and session permissions, not model intelligence. " +
-+  "Inspect subagent_capabilities or specify required_tools before assigning tester or coordinator roles. " +
-+  "Visible tools may still require approval; visibility is not authorization."
-+
 +/** Register after the stock subagent tool, using the same location-scoped services. */
 +export function registerSubagentCapabilities(
 +  editor: ToolEditor,
-+  deps: { agents: Agent.Interface; registry: Interface; sessions: Session.Interface },
++  deps: { agents: Agent.Interface; models: Model.Interface; registry: Interface; sessions: Session.Interface },
 +): void {
 +  const inspect = (input: typeof Input.Type, context: Tool.Context) =>
 +    Effect.gen(function* () {
@@ -2492,7 +2488,19 @@ index 0000000000000000000000000000000000000000..81080febf5e4ce6d85a8a652cc1cab9e
 +      if (existing !== undefined && existing.parentID !== context.sessionID)
 +        return yield* new Tool.Error({ message: `Session ${existing.id} is not a child of the current session` })
 +      const agent = yield* deps.agents.resolve(input.agent)
-+      if (agent === undefined) return yield* new Tool.Error({ message: `Unknown agent: ${input.agent}` })
++      if (agent === undefined) {
++        const terms = input.agent.toLowerCase().split(/\s+/).filter(Boolean)
++        if (!terms.length) return yield* new Tool.Error({ message: "Name required." })
++        const matches = (yield* deps.models.available())
++          .filter(({ providerID, id, name }) => {
++            const text = `${providerID}/${id} ${name}`.toLowerCase()
++            return terms.every((term) => text.includes(term))
++          })
++          .slice(0, 5)
++          .map(({ providerID, id }) => `model=${providerID}/${id}`)
++        if (!matches.length) return yield* new Tool.Error({ message: "No match. Stop." })
++        return { modelRefs: matches.join("\n") }
++      }
 +      if (agent.mode === "primary")
 +        return yield* new Tool.Error({ message: `Agent ${input.agent} cannot run as a subagent` })
 +      // New children inherit parent permissions; continuation retains the child's own rules.
@@ -2527,14 +2535,14 @@ index 0000000000000000000000000000000000000000..81080febf5e4ce6d85a8a652cc1cab9e
 +  editor.add({
 +    name: "subagent_capabilities",
 +    options: { codemode: false },
-+    description: `Inspect a subagent's currently registered, permission-filtered tools without starting it. ${guidance}`,
++    description: "Agent or model.",
 +    input: Input,
 +    execute: (input, context) =>
 +      inspect(input, context).pipe(
-+        Effect.map((capabilities) => ({
-+          content: readable(capabilities),
-+          metadata: { subagentCapabilities: capabilities },
-+        })),
++        Effect.map((capabilities) => {
++          if (capabilities.modelRefs !== undefined) return { content: capabilities.modelRefs }
++          return { content: readable(capabilities), metadata: { subagentCapabilities: capabilities } }
++        }),
 +      ),
 +  })
 +
@@ -2554,17 +2562,16 @@ index 0000000000000000000000000000000000000000..81080febf5e4ce6d85a8a652cc1cab9e
 +        required_tools: {
 +          type: "array",
 +          items: { type: "string" },
-+          description: "Required: tools this assignment needs, e.g. [shell] for execution or [council] for orchestration; [] explicitly declares none. Checked before starting or continuing the child.",
++          description: "[] if none.",
 +        },
 +      },
 +      required: [...new Set([...(required ?? []), "required_tools"])],
 +    }
-+    tool.description = `${tool.description}\n\n${guidance} Declare required_tools for every call; use [] only when the assignment needs no tools.`
 +    tool.execute = (input: unknown, context) =>
 +      Effect.gen(function* () {
 +        if (!isRecord(input)) return yield* new Tool.Error({ message: "Expected subagent input object" })
 +        if (!Object.hasOwn(input, "required_tools"))
-+          return yield* new Tool.Error({ message: "Declare required_tools before spawning (use [] if none); inspect subagent_capabilities for the selected agent." })
++          return yield* new Tool.Error({ message: "Declare required_tools." })
 +        const { required_tools, ...stock } = input
 +        if (
 +          !Array.isArray(required_tools) || !required_tools.every((name: unknown) => typeof name === "string")
@@ -2574,6 +2581,7 @@ index 0000000000000000000000000000000000000000..81080febf5e4ce6d85a8a652cc1cab9e
 +          Effect.mapError((error) => new Tool.Error({ message: "Invalid subagent capability input", error })),
 +        )
 +        const capabilities = yield* inspect(selected, context)
++        if (capabilities.modelRefs !== undefined) return yield* new Tool.Error({ message: capabilities.modelRefs })
 +        const missing = required_tools.filter((name: string) => !capabilities.tools.includes(name))
 +        if (missing.length > 0)
 +          return yield* new Tool.Error({
@@ -2594,10 +2602,10 @@ index 0000000000000000000000000000000000000000..81080febf5e4ce6d85a8a652cc1cab9e
 +}
 diff --git a/.personalize/subagent-capabilities.test.mjs b/.personalize/subagent-capabilities.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb9c986fe3c909b5541ef511c414a71517c7a912
+index 0000000000000000000000000000000000000000..5dd40aa823a834277e7cb1f5815f7bcb36006217
 --- /dev/null
 +++ b/.personalize/subagent-capabilities.test.mjs
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,247 @@
 +import assert from "node:assert/strict"
 +import { readFileSync } from "node:fs"
 +import { createRequire, registerHooks, stripTypeScriptTypes } from "node:module"
@@ -2653,7 +2661,7 @@ index 0000000000000000000000000000000000000000..eb9c986fe3c909b5541ef511c414a715
 +const { registerSubagentCapabilities } = await import(helperURL)
 +const caller = { sessionID: "parent" }
 +function fixture(options = {}) {
-+  let calls = 0
++  let calls = 0, lookups = 0
 +  const snapshots = []
 +  const result = options.result ?? { content: "stock", metadata: { stock: true }, output: { preserved: true } }
 +  const input = options.input ?? { type: "object", properties: { agent: { type: "string" } }, required: ["agent"] }
@@ -2672,8 +2680,9 @@ index 0000000000000000000000000000000000000000..eb9c986fe3c909b5541ef511c414a715
 +    update: (name, fn) => fn(tools.get(name)),
 +  }, {
 +    agents: { resolve: (name) => Effect.succeed(
-+      name === "unknown" ? undefined : { id: name, mode: name === "primary" ? "primary" : "subagent",
++      name === "unknown" || options.unlisted?.includes(name) ? undefined : { id: name, mode: name === "primary" ? "primary" : "subagent",
 +        permissions: options.agentPermissions ?? [{ action: "*", resource: "*", effect: "deny" }] }) },
++    models: { available: () => Effect.sync(() => { lookups++; return options.models ?? [] }) },
 +    sessions: { get: (id) => id === "missing" || (id === "parent" && options.parentMissing) ? Effect.fail(new Error("missing")) : Effect.succeed({
 +      id, parentID: id === "foreign" ? "other" : "parent", agent: "old",
 +      permissions: (id === "parent" ? options.parentPermissions : options.childPermissions) ?? [{ action: "read", resource: "*", effect: "allow" }],
@@ -2690,9 +2699,29 @@ index 0000000000000000000000000000000000000000..eb9c986fe3c909b5541ef511c414a715
 +      })
 +    } },
 +  })
-+  return { tools, snapshots, result, original, calls: () => calls }
++  return { tools, snapshots, result, original, calls: () => calls, lookups: () => lookups }
 +}
 +const invoke = (f, name, input) => Effect.runPromise(f.tools.get(name).execute(name === "subagent" ? { required_tools: [], ...input } : input, caller))
++test("one probe resolves model names regardless of case without claiming agent permissions", async () => {
++  const models = [{ providerID: "fixture", id: "v2-terra", name: "Terra" }]
++  for (const agent of ["terra", "Terra", "fixture/v2-terra"]) {
++    const f = fixture({ unlisted: [agent], models })
++    assert.equal(f.tools.get("subagent_capabilities").description, "Agent or model.")
++    assert.equal(f.original.description, "stock")
++    assert.deepEqual(await invoke(f, "subagent_capabilities", { agent }), { content: "model=fixture/v2-terra" })
++    assert.equal(f.lookups(), 1)
++    await assert.rejects(invoke(f, "subagent", { agent }), /model=fixture\/v2-terra/)
++    assert.equal(f.calls(), 0)
++    assert.equal(f.snapshots.length, 0)
++  }
++})
++test("registered agents and foreign child checks precede model lookup", async () => {
++  const f = fixture({ models: [{ providerID: "fixture", id: "terra", name: "Terra" }] })
++  const result = await invoke(f, "subagent_capabilities", { agent: "terra" })
++  assert.equal(result.metadata.subagentCapabilities.agent, "terra")
++  await assert.rejects(invoke(f, "subagent_capabilities", { agent: "unknown", sessionID: "foreign" }), /not a child/)
++  assert.equal(f.lookups(), 0)
++})
 +test("missing capability contract is rejected before spawning", async () => {
 +  const f = fixture()
 +  await assert.rejects(Effect.runPromise(f.tools.get("subagent").execute({ agent: "general" }, caller)), /Declare required_tools/)
@@ -2826,13 +2855,32 @@ index 0000000000000000000000000000000000000000..eb9c986fe3c909b5541ef511c414a715
 +})
 diff --git a/packages/tui/src/personalize/council-choices.ts b/packages/tui/src/personalize/council-choices.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..1c5c6c7ea8893a6906eb054f136f52c80ca91c58
+index 0000000000000000000000000000000000000000..f2f8c19bc554dab3c013ef9e663f8ecbdee32b6c
 --- /dev/null
 +++ b/packages/tui/src/personalize/council-choices.ts
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,57 @@
 +import { councilFields, councilModes, councilStrategies, strategyAliases } from "@opencode/util/personalize-council"
 +
 +export type Choice = { label: string; detail: string; insert: string; keys: string[] }
++
++function parseOptions(tokens: string[]) {
++  let mode = "", strategy = ""
++  const used = new Set<string>()
++  for (const token of tokens) {
++    if (Object.hasOwn(councilModes, token) && !mode) mode = token
++    else if (strategyAliases.has(token) && !strategy) strategy = strategyAliases.get(token)!
++    else {
++      const field = /^(\w+)=(.*)$/.exec(token)
++      if (!field || !Object.hasOwn(councilFields, field[1])) return
++      used.add(field[1])
++    }
++  }
++  return { mode, strategy, used }
++}
++
++export function councilOptionsOnly(text: string) {
++  return /^\/council(?:[ \t]|$)/.test(text) && !!parseOptions(text.trimEnd().toLowerCase().split(/[ \t]+/).slice(1))
++}
 +
 +// Complete only the leading option words. A question, including a multiline
 +// question or a mention, belongs to the normal editor, not the picker.
@@ -2841,17 +2889,10 @@ index 0000000000000000000000000000000000000000..1c5c6c7ea8893a6906eb054f136f52c8
 +  if (!match) return
 +  const tokens = match[1].toLowerCase().split(/[ \t]+/)
 +  const query = tokens.pop() ?? ""
-+  let mode = "", strategy = ""
-+  const used = new Set<string>()
-+  for (const token of tokens) {
-+    if (Object.hasOwn(councilModes, token) && !mode) mode = token
-+    else if (strategyAliases.has(token) && !strategy) strategy = strategyAliases.get(token)!
-+    else {
-+      const field = /^(\w+)=(.+)$/.exec(token)
-+      if (!field || !Object.hasOwn(councilFields, field[1])) return
-+      used.add(field[1])
-+    }
-+  }
++  if (!tokens.length && (query === "modes" || query === "help")) return
++  const parsed = parseOptions(tokens)
++  if (!parsed) return
++  const { mode, strategy, used } = parsed
 +  const options: Choice[] = []
 +  function add(label: string, detail: string, insert = label + " ", alias = "") {
 +    const keys = [label, alias].filter(Boolean)
@@ -2877,10 +2918,10 @@ index 0000000000000000000000000000000000000000..1c5c6c7ea8893a6906eb054f136f52c8
 +}
 diff --git a/packages/tui/src/personalize/council-completion.tsx b/packages/tui/src/personalize/council-completion.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..1442607f07720a51bf5c25f9e5d91ee2a4f14c85
+index 0000000000000000000000000000000000000000..c4c0833692765f8981de8c76829e5377fc8b87d8
 --- /dev/null
 +++ b/packages/tui/src/personalize/council-completion.tsx
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,109 @@
 +/** @jsxImportSource @opentui/solid */
 +import { useTerminalDimensions } from "@opentui/solid"
 +import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
@@ -2891,7 +2932,7 @@ index 0000000000000000000000000000000000000000..1442607f07720a51bf5c25f9e5d91ee2
 +import { useTheme } from "../context/theme"
 +import { createFooterMenuState } from "../mini/footer.menu"
 +import { deleteCells } from "../prompt/content"
-+import { councilChoices } from "./council-choices"
++import { councilChoices, councilOptionsOnly } from "./council-choices"
 +
 +// Keep upstream in charge of completing the command name, references and /cd.
 +// The optional R module owns only the inline /council argument menu.
@@ -2943,17 +2984,19 @@ index 0000000000000000000000000000000000000000..1442607f07720a51bf5c25f9e5d91ee2
 +        { id: "prompt.autocomplete.hide", run: close },
 +        { id: "prompt.clear", run: close },
 +        { id: "prompt.autocomplete.complete", run: () => select() },
-+        { id: "prompt.autocomplete.select", run: () => { close(); keys.dispatch("prompt.submit") } },
++        { id: "prompt.autocomplete.select", run: () => select() },
 +      ],
 +    }))
-+    // At the exact command name Tab still belongs to stock (it adds the space).
-+    // Enter submits the literal draft, not the highlighted command or first mode.
++    // After a field value or Esc the picker is closed. Keep an options-only
++    // draft editable; actual questions and explicit help use stock submit.
 +    Keymap.createLayer(() => ({
-+      mode: "autocomplete", priority: 2, target: props.input,
-+      enabled: () => props.value === "/council" && atEnd() && available(),
-+      commands: [{ id: "prompt.autocomplete.select", run: () => {
-+        keys.dispatch("prompt.autocomplete.hide")
-+        keys.dispatch("prompt.submit")
++      mode: "base", priority: 2, target: props.input,
++      enabled: () => atEnd() && councilOptionsOnly(props.value) && available(),
++      commands: [{ id: "input.submit", run: () => {
++        const input = props.input()
++        if (input.plainText !== props.value || input.getTextRange(0, input.cursorOffset) !== props.value) return
++        if (!/[\s=]$/.test(props.value)) input.insertText(" ")
++        dismiss(undefined)
 +      } }],
 +    }))
 +    function attach(ref: AutocompleteRef) {
@@ -2973,7 +3016,7 @@ index 0000000000000000000000000000000000000000..1442607f07720a51bf5c25f9e5d91ee2
 +      <Show when={choice()}>{result =>
 +        <box position="absolute" top={pos().top - menu.rows() - 1} left={pos().left} width={pos().width}
 +          zIndex={101} backgroundColor={theme.background.raised.high} paddingLeft={1}>
-+          <text fg={theme.text.muted} wrapMode="none">Council · ↑↓ browse · Tab insert · Enter run · Esc close · {menu.selected()+1}/{result().options.length}</text>
++          <text fg={theme.text.muted} wrapMode="none">Council · ↑↓ · Tab/Enter insert · Type your request, then Enter · Esc close · {menu.selected()+1}/{result().options.length}</text>
 +          <For each={result().options.slice(menu.offset(), menu.offset() + menu.rows())}>{(option, row) => {
 +            const index = () => menu.offset() + row(), active = () => menu.selected() === index()
 +            return <box backgroundColor={active() ? theme.background.action.primary.focused : undefined}
@@ -2990,10 +3033,10 @@ index 0000000000000000000000000000000000000000..1442607f07720a51bf5c25f9e5d91ee2
 +}
 diff --git a/packages/tui/test/personalize-council-completion.test.tsx b/packages/tui/test/personalize-council-completion.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..07ba6a91ee69ddbcd38ba8d17adfe236a6677fb9
+index 0000000000000000000000000000000000000000..c47e1efac3af4e8f76a639084fba6938d2295ffe
 --- /dev/null
 +++ b/packages/tui/test/personalize-council-completion.test.tsx
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,103 @@
 +import { expect, spyOn, test } from "bun:test"
 +import { TextareaRenderable } from "@opentui/core"
 +import * as stock from "../src/component/prompt/autocomplete"
@@ -3001,7 +3044,7 @@ index 0000000000000000000000000000000000000000..07ba6a91ee69ddbcd38ba8d17adfe236
 +import { createAppFixture } from "./fixture/app"
 +import { directory, json } from "./fixture/tui-client"
 +
-+test("council: Tab inserts, arrows browse, Enter runs the literal draft", async () => {
++test("council: Tab and Enter fill the draft; submit only after adding a target or asking for help", async () => {
 +  // Source tests don't run the release bundler. Install its decorator on the
 +  // real component for this test only; do not mock the prompt, editor or keys.
 +  const { Autocomplete } = decorate(stock)
@@ -3034,43 +3077,68 @@ index 0000000000000000000000000000000000000000..07ba6a91ee69ddbcd38ba8d17adfe236
 +  await app.waitForFrame(f => f.includes("Demo Model"))
 +  const editor = app.renderer.currentFocusedEditor
 +  if (!(editor instanceof TextareaRenderable)) throw Error("No focused textarea")
-+  const keys = app.mockInput, picker = "Tab insert"
++  const keys = app.mockInput, picker = "Tab/Enter insert"
 +  const bare = async () => {
 +    await keys.typeText("/council")
 +    await app.waitForFrame(f => f.includes("Council fixture command"))
 +  }
 +  await bare()
 +  keys.pressEnter()
-+  await app.waitFor(() => sent.length === 1)
-+  expect(sent[0].name).toBe("council")
-+  expect(sent[0].text ?? "").toBe("")
-+  await app.waitFor(() => editor.plainText === "")
-+  await bare()
-+  keys.pressTab()
 +  await app.waitForFrame(f => f.includes(picker) && f.includes("independent") && f.includes("debate"))
 +  expect(editor.plainText).toBe("/council ")
++  expect(sent).toHaveLength(0)
 +  keys.pressArrow("down")
 +  await app.waitForFrame(f => f.includes("2/"))
 +  keys.pressTab()
 +  await app.waitFor(() => editor.plainText === "/council collaborative ")
 +  await keys.typeText("deb")
 +  await app.waitForFrame(f => f.includes("roundtable") && !f.includes("sidebyside"))
-+  keys.pressTab()
++  keys.pressEnter()
 +  await app.waitFor(() => editor.plainText === "/council collaborative debate ")
++  expect(sent).toHaveLength(0)
++  await keys.typeText("Review src/router.ts for race conditions.")
++  await app.waitForFrame(f => !f.includes(picker))
++  expect(sent).toHaveLength(0)
++  keys.pressEnter()
++  await app.waitFor(() => sent.length === 1)
++  expect(sent[0].name).toBe("council")
++  expect(sent[0].text).toBe("collaborative debate Review src/router.ts for race conditions.")
++  await app.waitFor(() => editor.plainText === "")
++  await bare()
++  keys.pressTab()
++  await app.waitForFrame(f => f.includes(picker))
++  await keys.typeText("debate rounds")
++  await app.waitForFrame(f => f.includes("rounds=") && !f.includes("members="))
++  keys.pressTab()
++  await app.waitFor(() => editor.plainText === "/council debate rounds=")
++  keys.pressEnter()
++  await app.waitForFrame(f => !f.includes(picker) && f.includes("rounds="))
++  expect(editor.plainText).toBe("/council debate rounds=")
++  await keys.typeText("2")
++  await app.waitForFrame(f => !f.includes(picker) && f.includes("rounds=2"))
++  keys.pressEnter()
++  await app.waitForFrame(f => f.includes(picker))
++  expect(editor.plainText).toBe("/council debate rounds=2 ")
 +  keys.pressEscape()
 +  await app.waitForFrame(f => !f.includes(picker))
-+  expect(editor.plainText).toBe("/council collaborative debate ")
++  expect(editor.plainText).toBe("/council debate rounds=2 ")
 +  await keys.typeText("which tests failed?")
 +  expect(sent).toHaveLength(1)
 +  keys.pressEnter()
 +  await app.waitFor(() => sent.length === 2)
-+  expect(sent[1].text).toBe("collaborative debate which tests failed?")
++  expect(sent[1].text).toBe("debate rounds=2 which tests failed?")
++  await app.waitFor(() => editor.plainText === "")
++  await keys.typeText("/council modes")
++  await app.waitForFrame(f => !f.includes(picker) && f.includes("modes"))
++  keys.pressEnter()
++  await app.waitFor(() => sent.length === 3)
++  expect(sent[2].text).toBe("modes")
 +  await app.waitFor(() => editor.plainText === "")
 +  await keys.typeText("/council ")
 +  await app.waitForFrame(f => f.includes(picker))
 +  keys.pressEnter()
-+  await app.waitFor(() => sent.length === 3)
-+  expect(sent[2].text ?? "").toBe("")
++  await app.waitFor(() => editor.plainText === "/council independent ")
++  expect(sent).toHaveLength(3)
 +}, 25_000)
 diff --git a/packages/util/src/personalize-council.ts b/packages/util/src/personalize-council.ts
 new file mode 100644

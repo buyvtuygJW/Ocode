@@ -44,43 +44,46 @@ index 8806276f3527ba23970938caffea4586a6e3266b..96a0ca529a8c8f9b679fb4c463ff093d
 +      }
        editor.set(name, { ...server, timeout: { ...timeout, ...server.timeout } })
 diff --git a/packages/core/src/file-access.ts b/packages/core/src/file-access.ts
-index 336871eb98063a7da8f315baeaacbf817a77603b..25ddf99b2fe00967d7709dcd36a9ca2ca81184db 100644
+index ae6a8fdc96861f3d8483d7c99b2f9385bd6419e5..1d1c9f93e8a5e9ff1fea3da755d6107d04207177 100644
 --- a/packages/core/src/file-access.ts
 +++ b/packages/core/src/file-access.ts
-@@ -6,2 +6,3 @@ import { Global } from "@opencode/util/global"
- import { Array, Context, Effect, Layer, Schema } from "effect"
-+import { externalMetadata, filesystemReadMetadata } from "./personalize/filesystem-permission.js"
- import path from "path"
-@@ -387,3 +388,3 @@ const layer = Layer.effect(
+@@ -398,3 +398,3 @@ const layer = Layer.effect(
          ...item,
 -        ...(metadata === undefined ? {} : { metadata }),
 +        ...(metadata === undefined ? {} : { metadata: externalMetadata(item === request ? targets : warmed, metadata) }),
          ...Permission.invocation(context),
-@@ -439,7 +440,9 @@ const layer = Layer.effect(
+@@ -450,5 +450,7 @@ const layer = Layer.effect(
        // Filename recovery shares the directory approval, but checks the recovered file's own read rules.
 -      if (!sibling) yield* authorizeExternal([target], context)
 +      const metadata = yield* filesystemReadMetadata(target, environments)
 +      if (!sibling) yield* authorizeExternal([target], context, metadata)
-       yield* permission.assert({
-         action: "read",
-         resources: [target.resource],
-         save: [always(target)],
-+        metadata,
-         ...Permission.invocation(context),
+       yield* permission.assert(
+         {
++          metadata,
+           action: "read",
+@@ -463,6 +465,7 @@ const layer = Layer.effect(
+ 
+-    return Service.of({ locate, resolve, authorizeExternal, authorizeRead })
++    return Service.of(bindFileAccess({ locate, resolve, authorizeExternal, authorizeRead }, environments))
+   }),
+ )
+ 
++import { bindFileAccess, externalMetadata, filesystemReadMetadata } from "./personalize/filesystem-permission.js"
+ export const node = makeLocationNode({
 diff --git a/packages/core/src/file-write.ts b/packages/core/src/file-write.ts
-index 6474d6090ae35c011219b4936651cf9322129696..cd879f07109e552d31b5f03ee554fbab3d7535a4 100644
+index 2c5ceab2e2385d389ffe12eb4b5d68115c442628..e0a1fa3f112c4e14d0a131a35287f18c0a806802 100644
 --- a/packages/core/src/file-write.ts
 +++ b/packages/core/src/file-write.ts
 @@ -3,2 +3,3 @@ export * as FileWrite from "./file-write.js"
  import { makeLocationNode } from "@opencode/util/effect/app-node"
 +import { makeFileWritePermissions } from "./personalize/filesystem-permission.js"
  import type { FileDiff } from "@opencode/schema/file-diff"
-@@ -35,3 +36,3 @@ export interface Interface {
-     preview?: FileDiff.Info,
+@@ -37,3 +38,3 @@ export interface Interface {
+       | { readonly filepath: string; readonly diff: string; readonly files: ReadonlyArray<FileDiff.Info> },
 -  ) => Effect.Effect<void, Permission.Error | SessionErrors.NotFoundError>
 +  ) => Effect.Effect<void, Environment.Failed | Permission.Error | SessionErrors.NotFoundError>
    /** Write approved text, keeping an existing UTF-8 BOM, then format the file. */
-@@ -61,21 +62,3 @@ const layer = Layer.effect(
+@@ -97,10 +98,3 @@ const layer = Layer.effect(
  
 -    const target = Effect.fn("FileWrite.target")(function* (file: string, context: FileAccess.Invocation) {
 -      const target = yield* access.resolve({ path: file, kind: "file" })
@@ -88,98 +91,32 @@ index 6474d6090ae35c011219b4936651cf9322129696..cd879f07109e552d31b5f03ee554fbab
 -      return target
 -    })
 -
--    const authorize = Effect.fn("FileWrite.authorize")(function* (
--      target: FileAccess.Target,
--      context: FileAccess.Invocation,
--      preview?: FileDiff.Info,
--    ) {
--      yield* permission.assert({
--        action: "edit",
--        resources: [target.resource],
--        save: [FileAccess.always(target)],
--        metadata: preview ? { files: [preview] } : undefined,
--        ...Permission.invocation(context),
--      })
--    })
-+    const { target, authorize } = makeFileWritePermissions({ access, permission })
+-    const serviceAuthorize: Interface["authorize"] = (target, context, preview) =>
+-      authorize(permission, target, context, preview)
++    const { target, authorize: serviceAuthorize } = makeFileWritePermissions({ access, permission, authorize })
  
 diff --git a/packages/core/src/permission.ts b/packages/core/src/permission.ts
-index 97925518efec398397d221ca31d3616d1620fdc5..6fc78aca579e24e4f2d3c326760fbdd0c9365da0 100644
+index 994446db5ae3767b88be9379757c3e4c41583ce3..f09e796924894d341a17b3a7e5a1869c1512491e 100644
 --- a/packages/core/src/permission.ts
 +++ b/packages/core/src/permission.ts
-@@ -173,3 +173,3 @@ export interface Interface {
-   readonly allows: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
+@@ -194,3 +194,3 @@ export interface Interface {
+   readonly allows: (input: AssertInput, options?: AssertOptions) => Effect.Effect<boolean, SessionErrors.NotFoundError>
 -  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError>
 +  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError | PolicyError>
    readonly get: (id: ID) => Effect.Effect<Request | undefined>
-@@ -253,48 +253,17 @@ const layer = Layer.effect(
+@@ -294,3 +294,7 @@ const layer = Layer.effect(
  
--    const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
--      const statements = ManagedPolicy.statements(yield* config.entries())
--      const base = yield* configured(input.sessionID, input.agent)
--      if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
--        return { effect: "deny" as const, policy: base }
--      const policy = ManagedPolicy.toolPolicy(statements, input, options)
--      if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
--      const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
--      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
--      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
--      const event = yield* hooks.trigger("permission", "evaluate", {
--        sessionID: input.sessionID,
--        agent: input.agent,
--        action: input.action,
--        resources: input.resources,
--        metadata: input.metadata,
--        source: row(input.source),
--        effect,
--      })
--      const unattended = yield* Unattended
--      if (event.effect !== "deny" && policy?.effect === "ask") {
--        if (unattended === undefined)
--          return { effect: "ask" as const, message: event.message, policy: effective, required: true }
--        return {
--          effect: "deny" as const,
--          message: `Permission ${input.action} needs approval, and nobody is present to give it`,
--          policy: effective,
--        }
--      }
--      const save = saveDenied ? undefined : input.save
--      if (event.effect !== "ask" || unattended === undefined)
--        return { effect: event.effect, message: event.message, policy: effective, save }
--      // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
--      // rather than inheriting the pre-hook `allow` from `effective`.
--      const settled =
--        effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
--      if (
--        (effect === "ask" || input.resources.length > 0) &&
--        PermissionPolicy.evaluateAll(settled, input.action, input.resources, options) === "allow"
--      )
--        return { effect: "allow" as const, policy: effective }
--      return {
--        effect: "deny" as const,
--        message: `Permission ${input.action} needs approval, and nobody is present to give it`,
--        policy: effective,
--      }
-+    const evaluateInput = yield* createPermissionRuntime({
-+      pending, configured, savedPolicy, row, sessions, hooks, options,
-+      managed: (input) => Effect.map(config.entries(), (entries) => {
-+        const statements = ManagedPolicy.statements(entries)
-+        return { tool: ManagedPolicy.toolPolicy(statements, input, options), saveDenied: ManagedPolicy.saveDenied(statements, input, options) }
-+      }),
-+      duplicate: (requestID) => new AlreadyExistsError({ requestID }),
-+      unattended: Unattended,
-+      events: Permission.Event,
-+      makeID: () => ID.create(),
-+      missingSession: (sessionID) => new SessionErrors.NotFoundError({ sessionID }),
-+      missingRequest: (requestID) => new NotFoundError({ requestID }),
-+      invalidPolicy: (message) => new InvalidPolicyError({ message }),
-+      declined: () => new DeclinedError(),
-+      cancelled: () => new CancelledError(),
-     })
-@@ -491,3 +460,4 @@ function withoutUndefined(record: Record<string, unknown>): Record<string, unkno
+-    const evaluateInput = Effect.fnUntraced(function* (
++    const evaluateInput = yield* bindPermissionRuntime({
++      pending, configured, savedPolicy, row, sessions, hooks, options, resolveAliases, config,
++      ordinary: (input, aliases) => evaluateStock(input, undefined, aliases),
++    })
++    const evaluateStock = Effect.fnUntraced(function* (
+       input: AssertInput,
+@@ -580,3 +584,4 @@ function withoutUndefined(record: Record<string, unknown>): Record<string, unkno
  
 -export const node = makeLocationNode({
-+import { permissionNode, createPermissionRuntime, InvalidPolicyError, type PolicyError } from "./personalize/permission-runtime.js"
++import { permissionNode, bindPermissionRuntime, type PolicyError } from "./personalize/permission-runtime.js"
 +export const node = permissionNode(makeLocationNode, {
    service: Service,
 diff --git a/packages/core/src/tool/mcp.ts b/packages/core/src/tool/mcp.ts
@@ -239,14 +176,14 @@ index ef28a6c9e4215ca96371e112445bcccbbbdab417..27a12ca4d46d267d595d41694456d708
 +                metadata: { server: input.server, uri: input.uri, filesystemEffects: "unknown" },
                  ...Permission.invocation(context),
 diff --git a/packages/core/src/tool/plugin/patch.ts b/packages/core/src/tool/plugin/patch.ts
-index 963b691b2d50a015cb358878678695e7d2e6117e..c50561a6444dc426f21481b2a4008a41cdd5ad23 100644
+index ec9c3ec32e7922a27f0d7a922e4dc93f04a21268..f69b6507cf2b88c7e01c8dc386c06913d7ede149 100644
 --- a/packages/core/src/tool/plugin/patch.ts
 +++ b/packages/core/src/tool/plugin/patch.ts
-@@ -15,2 +15,3 @@ import { Patch } from "@opencode/util/patch"
+@@ -16,2 +16,3 @@ import { Patch } from "@opencode/util/patch"
  import { Permission } from "../../permission.js"
 +import { makePatchPermissions } from "../../personalize/patch-permission.js"
  import DESCRIPTION from "../patch.txt"
-@@ -102,14 +103,6 @@ export const Plugin = {
+@@ -103,14 +104,6 @@ export const Plugin = {
                const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
 -              const resolveTarget = Effect.fnUntraced(function* (value: string) {
 -                const target = yield* access.resolve({ path: value, kind: "file" })
@@ -263,30 +200,26 @@ index 963b691b2d50a015cb358878678695e7d2e6117e..c50561a6444dc426f21481b2a4008a41
 -                  const target = yield* resolveTarget(hunk.path)
 +                  const { target, resolveTarget } = yield* authorization.prepare(hunk)
                    const file = FileAccess.key(target)
-@@ -200,13 +193,3 @@ export const Plugin = {
+@@ -201,3 +194,3 @@ export const Plugin = {
                ])
--              yield* permission.assert({
--                action: "edit",
--                resources: [...new Set(targets.map((target) => target.resource))],
--                save: [...new Set(targets.map(FileAccess.always))],
--                metadata: {
--                  filepath: targets.map((target) => target.resource).join(", "),
--                  diff: patchFiles.map((file) => `${file.patch}\n`).join(""),
--                  files: patchFiles,
--                },
--                ...Permission.invocation(context),
--              })
-+              yield* authorization.assert(targets, patchFiles)
- 
+-              yield* FileWrite.authorize(permission, targets, context, {
++              yield* authorization.assert(FileWrite.authorize, {
+                 filepath: targets.map((target) => target.resource).join(", "),
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index 73d251978ec4668ae7e075c0ad2feae20c71271b..3f1dce2a56bfd7b2e5684f5879b68490019ef951 100644
+index ffe6c0068c856574e1efcc8401f37920a12e5bd5..cd83546e875620c0eb8c663bc77c76d41b27a271 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
-@@ -28,2 +28,3 @@ import { SessionSchema } from "../../session/schema.js"
+@@ -27,2 +27,4 @@ import { SessionSchema } from "../../session/schema.js"
  import { Shell } from "../../shell.js"
 +import { authorizeShellRequests } from "../../personalize/shell-permission.js"
++import { shellPreflight } from "../../personalize/shell-preflight.js"
  import { ShellPermissions } from "../../shell/permissions.js"
-@@ -500,7 +501,3 @@ export const Plugin = {
+@@ -459,2 +461,4 @@ export const Plugin = {
+     ) {
++      const blocked = shellPreflight(invocation, requested.target)
++      if (blocked) return yield* new ToolFailure({ message: blocked })
+       const workingDirectory = yield* currentWorkingDirectory
+@@ -485,7 +489,3 @@ export const Plugin = {
        })
 -      yield* Effect.forEach(
 -        requests,
@@ -1077,25 +1010,24 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 +    </view.Frame>
    )
 diff --git a/packages/core/src/bus.ts b/packages/core/src/bus.ts
-index 77fdeb9660b065ab2d0dc9c5d38c7b6cb1a59cda..a4663d30c29e0b9da918af5ddb05cb690ecb1a21 100644
+index a3b13b525e81ef273aba1e2f7f740570aa36ef7e..8f3117e94ffc83513f86ab04a8126a151a5c5a32 100644
 --- a/packages/core/src/bus.ts
 +++ b/packages/core/src/bus.ts
-@@ -19,2 +19,6 @@ import { SessionID } from "@opencode/schema/session-id"
+@@ -19,2 +19,5 @@ import { SessionID } from "@opencode/schema/session-id"
  import { AbsolutePath } from "@opencode/schema/schema"
 +import { acknowledgeCommit, makeCheckedPublisher, type CheckedBus } from "./personalize/checked-publication.js"
 +export type { CheckedPublishOptions } from "./personalize/checked-publication.js"
-+// Merge the separately implemented capability into the public service contract.
 +export interface Interface extends CheckedBus {}
  
-@@ -465,2 +469,3 @@ export function configured(options?: Options) {
+@@ -487,2 +490,3 @@ export function configured(options?: Options) {
                  if (committed) {
-+                  yield* acknowledgeCommit(event, committed.event)
++                  yield* acknowledgeCommit(items, committed.events)
                    committed.route()
-@@ -930,2 +935,6 @@ export function configured(options?: Options) {
+@@ -875,2 +879,6 @@ export function configured(options?: Options) {
            publish,
 +          ...yield* makeCheckedPublisher({
 +            listeners, locks: durableLocks, makePayload, aggregateID: requireAggregateID,
-+            commit: commitDurableEvent, live: pubsub.live, typed: pubsub.typed,
++            commit: commitDurableEvents, live: pubsub.live, typed: pubsub.typed,
 +          }),
            publishAll,
 diff --git a/packages/core/test/tool-patch.test.ts b/packages/core/test/tool-patch.test.ts

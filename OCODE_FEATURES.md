@@ -33,23 +33,23 @@ was renamed. A source match is not a passing runtime test.
 |---|---|---|
 | A01 | `ocode` / `ocode.exe` filename, help, version, release name and custom TUI logo. Explicit upgrades still work; no background update inspection or stock OTEL export. | B: build adapter, bootstrap, logo; `build.test.mjs`, `bootstrap.test.mjs`, archive inspection |
 | A02 | Honor `OPENCODE_ROLE_FILE` or `.opencode/role.json`; apply assistant identity without losing other system blocks or cache metadata. Preserve valid messages and repair missing content without mutating the originals. | B: persona, model-request, hooks; `content.test.mjs`, `output.test.mjs` |
-| A03 | Resolve model names such as Terra as `model`, not `agent`. Use the connected catalog once (`models` or `/api/model`, not both), never agent or repository searches. Preserve selected provider/model/variant; no guessed IDs, credential searches or hard-coded provider. Preserve text-capable default fallback. | B: model-request, model-resolver; in a fresh session check that Terra uses only the catalog for discovery |
+| A03 | Primary runner only: add delegation and local OS guidance once to a nonblank prompt after hooks, including subagent runs. Trust the supplied host and workdir; no startup probes. No synthetic blocks, title, compaction or generation guidance. Reuse model IDs or look up once; no case retries, scans or guessing. Preserve provider/model/variant and text-capable fallback. | B: model-request, model-resolver; `output.test.mjs` |
 | A04 | Open Responses uses `store:false` in all lowering paths. Enforce smaller provider/user limits and effort ceilings 16k / 32k / 50k / 100k (default/high/xhigh/max), including native overlays. | B: open-responses, output-policy/request; `output.test.mjs` |
 | A05 | Stream text but withhold local actions until successful, complete generation. Malformed/truncated responses must not execute partial writes or retry automatically. Preserve provider-run events, parallel calls and their order; deduplicate adjacent prose, never tool calls. | B: step, dedup; `output.test.mjs`, `dedup.test.mjs` |
 | A06 | Decay only recoverable history; retain unique/error/media evidence and task boundaries. `ocodeContextDecay:false` bypasses locally and must not leak to providers. First ordinary request after foreground or background compaction starts at the correct checkpoint; native summaries retain upstream handling. | B: context-decay, ordinary-history; `context-decay.test.mjs`, `personalize-compaction-outbound.test.ts` |
 | A07 | Unnamed roots start with local creation time `YYYY-MM-DD-HHmm`; short Unicode pseudonym uses a one-word/5-character instruction and 20-token budget. Preserve manual/child names, hook redactions, concurrent renames, usage and date fallback on failure. | B+T: session-create/naming, title-request; `session-title.test.mjs`, `session-title.test.ts` |
 | A08 | Verify explicit call references against the current session; `call_reference` never grants execution. Distinguish denial from missing, ambiguous or contradicted claims. Third strike stops that session/provider/model with one checkpoint; another model/session remains usable. | B: call-claims/ledger, citation-stream; `personalize-call-guard.test.ts`, `Test-V15Binary.mjs` |
-| A09 | Sanitize malformed skill frontmatter without rewriting valid block scalars. Keep built-in Playwright depth skill and per-site state. Stock plugin registration remains live. | B: markdown, skill, plugin-registration; `personalize-plugin-registration.test.ts` |
+| A09 | Use public Markdown parsers first. Recover loose skill frontmatter without rewriting valid blocks or turning malformed flow collections into text. Keep built-in Playwright depth skill and per-site state. Stock plugin registration remains live. | B: markdown, skill, plugin-registration; `personalize-plugin-registration.test.ts`, bundled `config/markdown.test.ts` |
 | A10 | Exa, Firecrawl, Parallel, Tavily and TinyFish use only a randomly selected trusted CONNECT proxy from `OCODE_WEBSEARCH_PROXIES`; no direct fallback, personal keys or cross-provider retries on 429. Preserve stock public access markers. Queries are only partially masked. Does not cover hosted/custom providers or `webfetch`. | B: websearch, websearch-privacy; `websearch.test.mjs` (local adapters and loopback, not live service access) |
-| A11 | Session model HTTP 401: identify the provider and safe endpoint, label ChatGPT OAuth when indicated, suggest `ocode auth login <provider>`. Never surface the upstream body. Leave managed-server Basic auth, refresh hooks and other statuses alone. | B: provider-auth, model-request, step; `provider-auth.test.mjs` covers hook methods. Compiled `ocode run` verified on loopback; ACP returns its generic auth error. |
+| A11 | Session model HTTP 401: leave post-hook responses intact for the executor. Retain private evidence; show a safe endpoint and Console SSO/reconnect instructions without raw headers, body or organization name. Only suggest `ocode auth login <integration>` for a matching stored connection, not config keys or OpenAI proxies. ChatGPT OAuth requires OpenAI OAuth plus the Codex endpoint. Leave Basic auth, refresh and other statuses alone. | B: provider-auth, model-resolver, model-request; `provider-auth.test.mjs` exercises the executor, streams, generation and both compact modes. ACP returns its generic auth error. |
 
 ## Permissions, tools and interface
 
 | ID | Contract to preserve / manual check | Owner and evidence |
 |---|---|---|
-| P01 | Require every path and semantic C/R/U/D operation. Exact directory vs parent listing vs recursive traversal are distinct. Deny wins; no pre-approval cold filesystem probes or cross-machine grant reuse. | B: filesystem-permission, permission-policy; `permission-contract.test.mjs`, file-access and machine-path suites |
+| P01 | Require every path and semantic C/R/U/D operation. Keep resources relative and bind absolute aliases to their targets through pending and renewed decisions. Exact directory vs parent listing vs recursive traversal are distinct. Deny wins; no pre-approval cold filesystem probes or cross-machine grant reuse. | B: filesystem-permission, permission-policy; `permission-contract.test.mjs`, `service.node.test.mjs`, permission path rules, file-access and machine-path suites |
 | P02 | Keep once/session/deny, scoped shorthand, read shortcut, recursive choices, negative read scope and custom input. Reject invalid combinations, incomplete slots and duplicate submissions. Maintain CLI, mini, TUI, SDK and HTTP reply agreement. | B: permission schema/controller, permission-view, mini controls; permission-contract, mini, render, server and solid-inbox-race suites |
-| P03 | Distinguish CRUD from command execution, including PowerShell literal writes, ZIP reads, whole scripts, unknown commands, SE/SEA, Git chains and argument changes. No dynamic/compound-command widening. Show useful command preview and retain full script access. | B: shell-permission, whole-command, single-executable, command-preview; `single-executable.test.mjs`, `tool-shell.test.ts` |
+| P03 | Reject recognized local Windows discovery probes and POSIX shell launches before shell permission scanning. Distinguish CRUD from command execution, including PowerShell literal writes, ZIP reads, whole scripts, unknown commands, SE/SEA, Git chains and argument changes. No dynamic/compound-command widening. Show useful command preview and retain full script access. | B: shell-preflight, shell-permission, whole-command, single-executable, command-preview; `permission-contract.test.mjs`, `single-executable.test.mjs`, `tool-shell.test.ts` |
 | P04 | External patches show the proposed change and outside access independently. IDs stay distinct. Combined approval is atomic, includes all required operations, and rolls back on failure. Rejection/cancellation cannot authorize a partial write. | B: paired-patch, patch-permission; `tool-patch.test.ts`, `Test-PairedPatch.mjs`; manually resize and scroll a multiline prompt |
 | P05 | Upstream owns prompt construction, duplicates, blocked errors and cancellation. On reload, authorized work may finish; pending/new prompts cancel, not decline. Preserve per-location snapshot and post-publication policy checks, transaction rollback and stale-reply rejection. | B: permission-node/runtime, checked-publication; `personalize.integration.test.ts`, `service.node.test.mjs` |
 | P06 | Preserve glob/grep request metadata and read authorization; keep MCP selection, resource and tool permission checks. Background commands require real approval IDs and terminal replies; subsequent turns still work. | B: `authorizeSearch`, MCP adapters; search and MCP tests, compiled ACP `personalize-background-permission.test.ts` |
@@ -73,7 +73,7 @@ was renamed. A source match is not a passing runtime test.
 | R01 | `/distill` / `distill_session`: preview scores actual trajectory without writes. Enforce threshold, safe project/global skill destinations, one generation, no silent overwrites. | R: legacy tests |
 | R02 | `/schedule` / `schedule_task`: add, list, remove, export; actual automation engine, permission/enablement checks, cadence aliases, no false success. Old JSON schedules are export-only. | R: legacy tests |
 | R03 | `/council` / `council`: picker, `list_modes`, aliases, inline/project/global precedence, race-safe seeding, independent vs collaborative visibility, equal-tier duplicate slots, separate judge, no automatic model retry. Keep partial results and continuation handles on failure. | R: legacy tests, `personalize-council-completion.test.tsx` |
-| R04 | `subagent_capabilities` reports real registered tools for authorized agents and owned sessions. Require explicit tool lists, reject unavailable capabilities before execution. Visibility is not authorization. | R: `subagent-capabilities.test.mjs`, council tests |
+| R04 | `subagent_capabilities`: registered agents take precedence. Otherwise return up to five case-insensitive model matches from the active catalog. A model match never verifies tools or starts an agent. Preserve ownership and required-tool checks. | R: `subagent-capabilities.test.mjs`, council tests |
 | S01 | Register research, biology, physics, ML, writing, literature review, critique, physics critique and reviewer roles with their bundled prompts. Check science skill packaging separately. | S: `personalize-science-registration.test.ts`, `build-openscience-skills.sh` |
 
 ## Release controls and change log
@@ -83,6 +83,67 @@ was renamed. A source match is not a passing runtime test.
   and title pins, bootstrap wiring, typechecks, release tests and binary
   probes remain mandatory. Fallback requires a matching tested combination,
   not merely a previously green SHA. Never silently drop a conflicting file.
+- **2026-12-27, A03/P03/C01:** Use the runtime OS rather than discovering
+  it by probing the environment. On local Windows, reject recognized cwd,
+  unscoped directory, host and executable probes and sh/Bash launches in
+  the final shell invocation, even within chains or with saved approvals.
+  OS-type queries and task-specific commands still go through normal policy.
+  Match command positions rather than quoted examples. Remote and non-Windows
+  execution are unchanged. Not a sandbox for arbitrary scripts or subprocesses.
+- **2026-12-27, P02/P03/P06:** Drive warnings identify the full target
+  paths and triggering operation, including recursive scans and Linux
+  mount boundaries. Dynamic targets show the variable name when known,
+  not its value. Escape terminal and direction controls visibly.
+- **2026-12-27, P01/P03/P06:** On Linux the drive guard uses a fresh
+  `/proc/self/mountinfo` snapshot for each candidate scan. Match the nearest
+  mount by path component, including bind mounts and escaped names. A
+  recursive search can cross a child mount even if its starting directory
+  is local. Unknown mount data requires fresh approval. No target probes.
+  See `drive-scan.ts`, `permission-contract.test.mjs` and
+  `personalize.integration.test.ts`.
+- **2026-12-27, P01/P02/P03/P06:** Directory listings, recursive searches
+  and recognized shell scans across drives or at a drive root require a
+  fresh Once/Deny decision, independent of saved approvals. Full and mini
+  prompts identify the location and target drive. Unattended scans are
+  denied. The guard uses lexical paths and shell syntax, not OS monitoring;
+  it cannot discover every computed path or filesystem link. See
+  `drive-scan.ts`, `service.node-suite.mjs`, `permission-contract.test.mjs`
+  and `personalize-permission-render.test.tsx`.
+- **2026-12-26, P01/P03/C01:** Literal output and explicit search patterns
+  can follow ordinary shell policy. Unknown effects still need their own
+  approval. Protected targets (including direct edits), environment lookups
+  and ambiguous commands still require a fresh decision, even with a saved
+  executable grant. See `protected-shell.ts`, `permission-contract.test.mjs`
+  and `service.node-suite.mjs`. Regeneration moves only disposable Windows
+  Git repositories to TEMP; all five indexed applications remain mandatory.
+- **2026-12-26, P02:** Full and mini prompts show only Once and Deny when
+  the server marks a request `required`. This includes protected shell
+  commands; ordinary unknown commands retain Custom. Both rendered tests
+  reproduced the invalid choice before the fix and now verify denial.
+  No backend authorization changes or new executable.
+- **2026-12-26, R03:** `/council` picker selections fill the draft, never
+  submit it. Tab or Enter inserts; type the target or instructions, then
+  Enter sends. Use `/council modes` for the catalog. The rendered prompt
+  regression checks field completion, Escape and the exact outgoing text.
+  Local TUI tests only; the previous Windows build predates this change.
+- **2026-12-25, A09/C01:** Source preload now registers only exact
+  manifest targets with `Bun.plugin`. The release bundler keeps its own
+  resolver. A fresh-process regression checks Markdown self-exports and
+  TUI decoration with the stock Solid preload already registered. 523
+  source-mode tests, 13 bundled Markdown cases and 12 build tests passed
+  locally on `9ecb40804f`. No upstream edits or additional boundaries.
+- **2026-12-25, A07/A09/P01/P04/P05/C01:** Restored upstream's ordinary
+  evaluator and shared write authorizer. Owned adapters handle CRUD, copies
+  of previews, managed aliases, cold targets and single-proposal commit
+  receipts on the batched bus. Title coverage now includes a high primary
+  default variant. All five patches and four typechecks passed locally on
+  `9ecb40804f` and `f42d8a81d8` (914 pre-build passes, one TODO each).
+  Compiled Linux background permission and paired-patch probes passed on
+  `9ecb40804f`. No hosted release or live-provider verification.
+- **2026-12-24, A02/A03/A11/C01:** Removed synthetic 401 responses and the
+  second runner rewrite. One `aiClient` wrapper handles marked session calls
+  after classification. No additional upstream text edits. Delegation moved
+  out of shared prompt shaping; empty prompts stay empty.
 - **2026-12-23, R03/C01:** The council member filter now decodes gzip and
   zstd before inspecting JSON, re-encoding only changed bodies. Invalid or
   unsupported encodings fail before dispatch. `legacy.test.mjs` covers

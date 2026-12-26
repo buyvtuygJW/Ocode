@@ -1,12 +1,13 @@
 diff --git a/.personalize/build.d.mts b/.personalize/build.d.mts
 new file mode 100644
-index 0000000000000000000000000000000000000000..e2527a21f52ff062ff8ab6746db7af5553f6846e
+index 0000000000000000000000000000000000000000..109ecd2a2cc47f12339343b6255077c97f9744f4
 --- /dev/null
 +++ b/.personalize/build.d.mts
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +import type { BunPlugin } from "bun"
 +
 +export function normalizeChannel(value: unknown): string
++export function runtimePlugin(root: string): BunPlugin
 +export function personalizationPlugins(plugins: BunPlugin[], options?: {
 +  root?: string
 +}): BunPlugin[]
@@ -20,10 +21,10 @@ index 0000000000000000000000000000000000000000..e2527a21f52ff062ff8ab6746db7af55
 +}
 diff --git a/.personalize/build.mjs b/.personalize/build.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..877ec63480393de9ebebad00b228f07f128a1b8c
+index 0000000000000000000000000000000000000000..915fe822fd7f50323ae1ebf698e30e7c829463b2
 --- /dev/null
 +++ b/.personalize/build.mjs
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,181 @@
 +import { existsSync, readFileSync } from "node:fs"
 +import path from "node:path"
 +import { fileURLToPath } from "node:url"
@@ -70,8 +71,7 @@ index 0000000000000000000000000000000000000000..877ec63480393de9ebebad00b228f07f
 +  return result
 +}
 +
-+export function moduleShim(root, entry) {
-+  const original = PREFIX + encodeURIComponent(entry.target)
++export function moduleShim(root, entry, original = PREFIX + encodeURIComponent(entry.target)) {
 +  const code = []
 +  for (const item of entry.modules) for (const filename of item.before || []) {
 +    code.push(`import ${JSON.stringify(path.resolve(root, filename).replaceAll("\\", "/"))}`)
@@ -92,6 +92,25 @@ index 0000000000000000000000000000000000000000..877ec63480393de9ebebad00b228f07f
 +  })
 +  for (const name of names) code.push(`export const ${name} = stage${factories.length - 1}.${name}`)
 +  return code.join("\n") + "\n"
++}
++
++// Runtime onLoad can't fall through like Bun.build, and Solid may already
++// handle TSX. Register exact virtual modules instead of intercepting all files.
++export function runtimePlugin(root) {
++  const manifest = loadManifest(root)
++  return {
++    name: "personalize-runtime-boundaries",
++    setup(build) {
++      for (const entry of manifest.values()) {
++        // A path query gives stock a distinct identity with normal relative
++        // imports and Solid transforms. Bun strips the query on file: URLs.
++        const original = `${entry.target.replaceAll("\\", "/")}?personalize-original`
++        build.module(entry.target, () => ({
++          loader: "js", contents: moduleShim(root, entry, original),
++        }))
++      }
++    },
++  }
 +}
 +
 +/** Adapt normal plugin registrations so original TSX still uses the STOCK Solid compiler. */
@@ -1235,16 +1254,17 @@ index 0000000000000000000000000000000000000000..d3da95e10bd09fbd15b8986406a03e20
 +})
 diff --git a/.personalize/manifest.json b/.personalize/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ebe92982f7e67909a917bacd20bce012d15b8057
+index 0000000000000000000000000000000000000000..55caff057e4833110cd0dfe0cc8ba2dbe10cbc5d
 --- /dev/null
 +++ b/.personalize/manifest.json
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,32 @@
 +{
 +  "modules": [
 +    { "target": "packages/cli/src/index.ts", "before": ["packages/cli/src/personalize/bootstrap.ts"] },
 +    { "target": "packages/cli/src/services/service-registration.ts", "factory": "packages/cli/src/personalize/service-registration.ts", "exports": ["register"] },
 +    { "target": "packages/ai/src/protocols/open-responses.ts", "factory": "packages/ai/src/personalize/open-responses.ts", "exports": ["lowerGeneration", "fromRequest", "fromRequestWithAdapter", "protocol"] },
-+    { "target": "packages/core/src/config/markdown.ts", "factory": "packages/core/src/personalize/markdown.ts", "exports": ["sanitize"] },
++    { "target": "packages/core/src/config/markdown.ts", "factory": "packages/core/src/personalize/markdown.ts", "exports": ["parse", "parseOption"] },
++    { "target": "packages/core/src/effect/app-node-platform.ts", "factory": "packages/core/src/personalize/provider-auth.ts", "exports": ["aiClient"] },
 +    { "target": "packages/core/src/shell.ts", "factory": "packages/core/src/personalize/shell-preview.ts", "exports": ["node"] },
 +    { "target": "packages/core/src/database/database.ts", "factory": "packages/core/src/personalize/database.ts", "exports": ["layer", "configured", "node"] },
 +    { "target": "packages/core/src/database/v1-migration.bun.ts", "factory": "packages/core/src/personalize/v1-migration.ts", "exports": ["run", "layer"] },
@@ -1272,10 +1292,10 @@ index 0000000000000000000000000000000000000000..ebe92982f7e67909a917bacd20bce012
 +}
 diff --git a/.personalize/output.test.mjs b/.personalize/output.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ab9d8e4e267d14b86c04c7da88ac5b0942759c69
+index 0000000000000000000000000000000000000000..97eab689bdc8a0a10433f5a90ebfa3e7cbff0b5a
 --- /dev/null
 +++ b/.personalize/output.test.mjs
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,239 @@
 +import assert from "node:assert/strict"
 +import { test } from "node:test"
 +import { createRequire } from "node:module"
@@ -1311,10 +1331,10 @@ index 0000000000000000000000000000000000000000..ab9d8e4e267d14b86c04c7da88ac5b09
 +  },
 +})
 +const requireCore = createRequire(new URL("../packages/core/package.json", import.meta.url))
-+const { Effect, Stream } = await import(pathToFileURL(requireCore.resolve("effect")).href)
++const { Context, Effect, Layer, Stream } = await import(pathToFileURL(requireCore.resolve("effect")).href)
 +const { AI } = await import(pathToFileURL(requireCore.resolve("@opencode/ai/effect")).href)
 +const { languageModel } = await import("../packages/ai/test/lib/model.ts")
-+const { personalizeSystem } = await import("../packages/core/src/personalize/model-request.ts")
++const { personalizeSystem, localShellGuidance, decorate: decorateRequest } = await import("../packages/core/src/personalize/model-request.ts")
 +const { capRequest } = await import("../packages/core/src/personalize/output-request.ts")
 +const { capBody, outputCap, outputEffort, OutputGate } = await import("../packages/core/src/personalize/output-policy.ts")
 +const { withOutputGate: decorate } = await import("../packages/core/src/personalize/step.ts")
@@ -1329,12 +1349,9 @@ index 0000000000000000000000000000000000000000..ab9d8e4e267d14b86c04c7da88ac5b09
 +  const second = Object.freeze({ text: "Second rule." })
 +  const result = personalizeSystem([first, second])
 +  assert.match(result[0].text, /Keep this rule\./)
-+  for (const text of [result[0].text, personalizeSystem([])[0].text]) {
-+    assert.match(text, /one GET \/api\/model\b/)
-+    assert.match(text, /built-in models tool.*counts as the one lookup\. Never use both/)
-+    assert.match(text, /report why and stop the lookup/)
-+    assert.match(text, /Never ask for IDs/)
-+  }
++  assert.doesNotMatch(result[0].text, /Delegation:/)
++  assert.deepEqual(personalizeSystem([]), [])
++  assert.deepEqual(personalizeSystem([{ type: "text", text: "" }]), [])
 +  assert.equal(Object.hasOwn(result[0], "content"), false)
 +  assert.equal(result[0].cache, cache)
 +  assert.equal(result[0][symbol], "keep")
@@ -1346,6 +1363,48 @@ index 0000000000000000000000000000000000000000..ab9d8e4e267d14b86c04c7da88ac5b09
 +  return { model, system: [], messages: [], tools: [], maxTokens: 128000, ...patch }
 +}
 +const resolved = { ref: {}, limit: { context: 262144, output: 128000 } }
++
++test("only primary gets delegation, once, on an existing nonblank prompt after hooks", async () => {
++  const Service = Context.Service("test/model-request")
++  const prepare = ({ system, model }) => Effect.succeed({ request: request("high", { system, model: model.model }) })
++  const service = { primary: prepare, compaction: prepare, generate: prepare, title: prepare }
++  const wrapped = decorateRequest({
++    baseTranscript: ({ system }) => ({ system }),
++    Service, node: { mapLayer: (f) => f(Layer.succeed(Service, service)) },
++  })
++  const model = { ...resolved, model: request().model }
++  const run = (kind, system) => Effect.runPromise(Effect.gen(function* () {
++    const requests = yield* Service
++    return (yield* requests[kind]({ system, model })).request.system
++  }).pipe(Effect.provide(wrapped.node)))
++  const cache = Object.freeze({ type: "ephemeral" })
++  const first = Object.freeze({ type: "text", text: "Hook prompt.", cache })
++  const input = wrapped.baseTranscript({ model, system: [first] }).system
++  assert.doesNotMatch(input[0].text, /Delegation:/)
++  assert.doesNotMatch(input[0].text, /Local OS:/)
++  for (const kind of ["compaction", "generate", "title"]) assert.deepEqual(await run(kind, input), input)
++  for (const system of [[], [{ type: "text", text: "" }], [{ type: "text", text: " \n" }]]) {
++    assert.deepEqual(wrapped.baseTranscript({ model, system }).system, [])
++    assert.deepEqual(await run("primary", system), [])
++  }
++  const primary = await run("primary", input)
++  const text = primary[0].text
++  assert.match(text, /Hook prompt\./)
++  assert.match(text, /agent = listed role\. model = catalog ID\. Reuse matches/)
++  assert.match(text, /One lookup: models \(tools\.opencode\.models\) or GET \/api\/model\b/)
++  assert.match(text, /No case retries, scans or asking\/guessing IDs/)
++  assert.match(text, /Report lookup failure and stop/)
++  assert.ok(text.includes(localShellGuidance(process.platform)))
++  assert.match(localShellGuidance("win32"), /Local OS: Windows.*PowerShell.*sh\/Bash/)
++  assert.match(localShellGuidance("linux"), /Local OS: Linux/)
++  assert.doesNotMatch(localShellGuidance("linux"), /PowerShell/)
++  assert.match(localShellGuidance("win32"), /OS type only/)
++  assert.equal((await run("primary", primary))[0].text.split("Local OS:").length, 2)
++  assert.equal(primary[0].cache, cache)
++  assert.deepEqual(await run("primary", primary), primary)
++  assert.equal(first.text, "Hook prompt.")
++})
++
 +const call = (id = "write-1") => ({ type: "tool-call", id, name: "write", input: { content: "echo ok" } })
 +const finish = (reason = "tool-calls", type = "finish") => ({ type, ...(type === "step-finish" ? { index: 0 } : {}), reason })
 +
@@ -1478,17 +1537,18 @@ index 0000000000000000000000000000000000000000..ab9d8e4e267d14b86c04c7da88ac5b09
 +})
 diff --git a/.personalize/preload.ts b/.personalize/preload.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..001ba8ad13e8a7ede81538bd447b7d97dd091dd6
+index 0000000000000000000000000000000000000000..2878f0826de449e0d4f4e13bf4a92e6baa104975
 --- /dev/null
 +++ b/.personalize/preload.ts
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,8 @@
 +import path from "node:path"
-+import { PersonalizeBuild } from "./build.mjs"
++import { runtimePlugin } from "./build.mjs"
 +
 +const root = path.resolve(import.meta.dirname, "..")
 +const solidPath = Bun.resolveSync("@opentui/solid/bun-plugin", path.join(root, "packages/cli"))
-+const { createSolidTransformPlugin } = await import(solidPath)
-+for (const plugin of PersonalizeBuild.plugins([createSolidTransformPlugin()])) Bun.plugin(plugin)
++const { ensureSolidTransformPlugin } = await import(solidPath)
++Bun.plugin(runtimePlugin(root))
++ensureSolidTransformPlugin()
 diff --git a/packages/ai/src/personalize/open-responses.ts b/packages/ai/src/personalize/open-responses.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..6f8ea9cabe7e8a84a65d99b310c24cabcf6d625c
@@ -1916,10 +1976,10 @@ index 0000000000000000000000000000000000000000..2c9e4c87d7e75c4b6cc25c79487cdb8c
 +}
 diff --git a/packages/core/src/personalize/markdown.ts b/packages/core/src/personalize/markdown.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..dfb1489f5102edcc989a16f226e449219ce5676f
+index 0000000000000000000000000000000000000000..8e49df39c1f9e2ed77c7cadf33f57d75289834c5
 --- /dev/null
 +++ b/packages/core/src/personalize/markdown.ts
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,102 @@
 +import matter from "gray-matter"
 +export function sanitize(content: string) {
 +  const stripped = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content
@@ -1963,11 +2023,10 @@ index 0000000000000000000000000000000000000000..dfb1489f5102edcc989a16f226e44921
 +    // content lines that belong to this key's value (drop blanks and comments)
 +    const body = g.children.filter((c) => c.trim() !== "" && !isComment(c))
 +    const structured = g.children.some((c) => /^[ \t]+\S/.test(c) || /^\s*- /.test(c))
-+    const quoted = g.value.startsWith('"') || g.value.startsWith("'")
-+
-+    // keep verbatim: a real block/list (empty value + indented block), an
-+    // explicit block-scalar header, or a clean single-line quoted value
-+    if ((g.value === "" && structured) || BLOCK_HEADER.test(g.value) || (quoted && body.length === 0)) {
++    // Never turn a broken mapping, list or quoted string into a scalar.
++    // Keep flow syntax intact for the YAML parser, including nested fields.
++    const explicit = ['"', "'", "[", "{"].some((prefix) => g.value.startsWith(prefix))
++    if ((g.value === "" && structured) || BLOCK_HEADER.test(g.value) || explicit) {
 +      out.push(g.value ? `${g.key}: ${g.value}` : `${g.key}:`)
 +      for (const c of g.children) out.push(c)
 +      continue
@@ -2006,7 +2065,23 @@ index 0000000000000000000000000000000000000000..dfb1489f5102edcc989a16f226e44921
 +  return result
 +}
 +
-+export const decorate = (_stock: typeof import("../config/markdown")) => ({ sanitize })
++// The stock sanitizer is private. Preserve its successful parses, including
++// valid YAML flow collections, and only attempt our repair after failure.
++export function decorate(stock: typeof import("../config/markdown")) {
++  const parse: typeof stock.parse = (content) => {
++    try {
++      return stock.parse(content)
++    } catch (error) {
++      const repaired = sanitize(content)
++      if (repaired === content) throw error
++      return stock.parse(repaired)
++    }
++  }
++  const parseOption: typeof stock.parseOption = (content) => {
++    try { return parse(content) } catch { return undefined }
++  }
++  return { parse, parseOption }
++}
 diff --git a/packages/core/src/personalize/message-updater.ts b/packages/core/src/personalize/message-updater.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..8fef3b9bf6f2c99e332d08b4d7f848674bbfcc24
@@ -2040,27 +2115,44 @@ index 0000000000000000000000000000000000000000..8fef3b9bf6f2c99e332d08b4d7f84867
 +}
 diff --git a/packages/core/src/personalize/model-request.ts b/packages/core/src/personalize/model-request.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b5e5002c055668cea9702daef50e99b54dfc25fc
+index 0000000000000000000000000000000000000000..f67c4d86130f8b7a700b88765f1f9ee165028b1b
 --- /dev/null
 +++ b/packages/core/src/personalize/model-request.ts
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,82 @@
 +import { canonicalMessages, copyWith } from "./content"
 +import { personaLead, stripStockIdentity } from "./persona"
 +import { Context, Effect, Layer } from "effect"
 +import { capRequest } from "./output-request"
-+import { providerOptions } from "./provider-auth"
++import { authRoutes } from "./provider-auth"
 +import { withDecayPolicy } from "./decay-policy"
 +import type { Input, Prepared } from "../session/model-request"
 +type SystemBlock = ReturnType<typeof import("../session/model-request").baseTranscript>["system"][number]
 +
++const delegation = "Delegation: agent = listed role. model = catalog ID. Reuse matches. One lookup: models (tools.opencode.models) or GET /api/model. No case retries, scans or asking/guessing IDs. Report lookup failure and stop."
++
++export function localShellGuidance(platform: string) {
++  const host = platform === "win32" ? "Windows. Use native PowerShell, never sh/Bash or Unix flags"
++    : platform === "darwin" ? "macOS" : platform === "linux" ? "Linux" : platform
++  return `Local OS: ${host}. No startup probes: trust the supplied OS, shell and workdir. If unknown, check OS type only. Start with the requested task, not directory listings, file checks or executable discovery.`
++}
++
++const primaryRules = [delegation, localShellGuidance(process.platform)]
++
++function editPrompt(system: readonly SystemBlock[], edit: (text: string) => string): SystemBlock[] {
++  const blocks = system.filter((block) => typeof block?.text === "string" && block.text.trim() !== "")
++  const first = blocks[0]
++  if (!first) return blocks
++  const text = edit(first.text)
++  if (text !== first.text) blocks[0] = copyWith(first, { text })
++  return blocks
++}
++
 +export function personalizeSystem(system: readonly SystemBlock[]): SystemBlock[] {
-+  const first = system[0] ?? { type: "text" as const, text: "" }
-+  const persona = personaLead()
-+  const text = [
-+    persona, persona ? stripStockIdentity(first.text) : first.text,
-+    "Resolve model names like Terra for the `model` field, not `agent`, using only the models tool (`tools.opencode.models` in Code Mode) or one GET /api/model on the connected server, never agent lookups or repo searches. The built-in models tool reads the same catalog in-process; it counts as the one lookup. Never use both. If the lookup fails or no model matches, report why and stop the lookup. Never ask for IDs, guess them or search files, caches or credentials.",
-+  ].filter(Boolean).join("\n")
-+  return [copyWith(first, { text }), ...system.slice(1)]
++  return editPrompt(system, (text) => {
++    const persona = personaLead()
++    if (!persona || text === persona || text.startsWith(persona + "\n")) return text
++    return [persona, stripStockIdentity(text)].filter(Boolean).join("\n")
++  })
 +}
 +
 +export function decorate(stock: typeof import("../session/model-request")) {
@@ -2082,18 +2174,24 @@ index 0000000000000000000000000000000000000000..b5e5002c055668cea9702daef50e99b5
 +  //    observationally identical to a blind echo (adjacent calls, no result
 +  //    between them yet) — the guard cannot tell them apart, so it must not
 +  //    block. Parallel same-turn tool calls are authorized by the operator.
-+  // executeTool passes through untouched. Only model options and output limits change.
++  // executeTool passes through untouched.
 +
 +  const node = stock.node.mapLayer((layer) => layer.pipe(Layer.flatMap((context) => {
 +    const service = Context.get(context, stock.Service)
 +    const wrap = <Event>(prepare: (input: Input) => Effect.Effect<Prepared<Event>>, primary = false) =>
 +      (input: Input) => prepare(input).pipe(Effect.map((value) => {
 +        const tokens = primary ? input.inputTokens : undefined
-+        return {
-+          ...value,
-+          options: providerOptions(value.options, input.model.ref.providerID),
-+          request: capRequest(value.request, input.model, tokens && Math.max(tokens.measured, tokens.estimated)),
-+        }
++        const capped = capRequest(value.request, input.model, tokens && Math.max(tokens.measured, tokens.estimated))
++        // Shared transcripts and hooks also serve summaries and generation.
++        // Only edit the runner's final prompt, after plugins have finished.
++        const request = primary ? {
++          ...capped,
++          system: editPrompt(capped.system, (text) => [text, ...primaryRules.filter(rule => !text.includes(rule))].join("\n")),
++        } : capped
++        // The per-request HTTP options survive both routing model changes and
++        // compaction's shallow request copies. Never key by a shared SDK model.
++        authRoutes.set(request.http ?? request, authRoutes.get(input.model) ?? { providerID: input.model.ref.providerID })
++        return { ...value, request }
 +      }))
 +    return Layer.succeed(stock.Service, {
 +      ...service, primary: wrap(service.primary, true), compaction: wrap(service.compaction),
@@ -2393,17 +2491,15 @@ index 0000000000000000000000000000000000000000..de20efe31b5d0c67e19ce76310c764bd
 +}
 diff --git a/packages/core/src/personalize/step.ts b/packages/core/src/personalize/step.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..6a87bc29fa15a6d1cdfa2ee8c134a23d293c27af
+index 0000000000000000000000000000000000000000..d231ae4326d260184ddbe9c1432e7ae8c77c569a
 --- /dev/null
 +++ b/packages/core/src/personalize/step.ts
-@@ -0,0 +1,104 @@
-+import { AI, AIError } from "@opencode/ai/effect"
+@@ -0,0 +1,92 @@
++import { AI } from "@opencode/ai/effect"
 +import { Context, Effect, Exit, Stream } from "effect"
 +import { StepFailedError } from "../session/error"
 +import { OutputGate } from "./output-policy"
 +import { citationStream } from "./citation-stream"
-+import { copyWith } from "./content"
-+import { provider401 } from "./provider-auth"
 +import type { Claim } from "./call-claims"
 +import type { Database } from "../database/database"
 +import type { Permission } from "../permission"
@@ -2418,16 +2514,6 @@ index 0000000000000000000000000000000000000000..6a87bc29fa15a6d1cdfa2ee8c134a23d
 +      const stream: typeof client.stream = (...args) => Stream.suspend(() => {
 +        const gate = new OutputGate()
 +        return client.stream(...args).pipe(
-+          // SDKs can report HTTP failures without passing through the HTTP middleware.
-+          // Rebuild the error before publication: no raw response, headers, cause or partial.
-+          Stream.mapError((error) => {
-+            if (!(error instanceof AIError) || error.reason.http?.status !== 401) return error
-+            const http = error.reason.http
-+            const { endpoint, message } = provider401(input.model.ref.providerID, http.url, input.prepared.request.http?.headers)
-+            return new AIError({
-+              reason: new AIError.Authentication({ message, http: copyWith(http, { url: endpoint, headers: {} }) }),
-+            })
-+          }),
 +          Stream.flatMap((event) => Stream.fromArray(gate.push(event))),
 +          Stream.concat(Stream.suspend(() => {
 +            const events = gate.end()
@@ -4069,27 +4155,43 @@ index 0000000000000000000000000000000000000000..9b82f866fe187a9f627bff31c2124385
 +}
 diff --git a/packages/core/src/personalize/model-resolver.ts b/packages/core/src/personalize/model-resolver.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..08f7bb0a8ffbbbc4dbf52a57d0d7c307585244cf
+index 0000000000000000000000000000000000000000..d6b3394e118de686284878d1e8b063cef91cc148
 --- /dev/null
 +++ b/packages/core/src/personalize/model-resolver.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,49 @@
 +import { Model } from "../model"
++import { Integration } from "../integration"
++import { Provider } from "../provider"
++import { authRoutes, storedLogin } from "./provider-auth"
 +import { Context, Effect, Layer } from "effect"
 +import { rememberDecayBypass, splitDecaySetting } from "./decay-policy"
 +
 +export function decorate(stock: typeof import("../model-resolver")) {
-+  // The stock node already depends on Model.node; mapLayer's generic R cannot
-+  // express that existing requirement even though the node supplies it.
++  // The stock node already provides Model, Provider and Integration. mapLayer's
++  // generic R cannot express those existing requirements.
 +  const node = stock.node.mapLayer((layer) => layer.pipe(Layer.flatMap((context) => Layer.effect(stock.Service, Effect.gen(function* () {
 +    const service = Context.get(context, stock.Service)
 +    const models = yield* Model.Service
++    const integrations = yield* Integration.Service
++    const providers = yield* Provider.Service
 +    const resolveModel: typeof service.resolveModel = (selected, variant) => {
 +      const split = splitDecaySetting(selected)
 +      // Variant-level overrides are not supported: remove the client-only key
 +      // there too, so it can never leak to the provider.
 +      const variants = split.model.variants?.map((item) => splitDecaySetting(item).model)
 +      const cleaned = variants ? { ...split.model, variants } : split.model
-+      return service.resolveModel(cleaned, variant).pipe(Effect.map((resolved) => rememberDecayBypass(resolved, split.bypass)))
++      return service.resolveModel(cleaned, variant).pipe(Effect.map((resolved) => {
++        const { ref: { providerID }, credentialID } = resolved
++        const login = Effect.gen(function* () {
++          if (!credentialID) return
++          const provider = yield* providers.get(providerID)
++          if (provider?.experimental?.identity !== undefined) return
++          const integration = yield* integrations.get(provider?.integrationID ?? Integration.ID.make(providerID))
++          return storedLogin(integration, credentialID)
++        })
++        authRoutes.set(resolved, { providerID, login })
++        return rememberDecayBypass(resolved, split.bypass)
++      }))
 +    }
 +    const resolve: typeof service.resolve = Effect.fn("PersonalizeModelResolver.resolve")(function* (requested) {
 +      const selected = requested
@@ -4956,10 +5058,10 @@ index 0000000000000000000000000000000000000000..be571dad220619ee911a0b9c726bd4b8
 +})
 diff --git a/.personalize/permission-contract.test.mjs b/.personalize/permission-contract.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..39e7803209a1a03654dc21942e65da63465a379e
+index 0000000000000000000000000000000000000000..7eb1e72a6eaf1dcadf10e8e2a3a492cdf3181543
 --- /dev/null
 +++ b/.personalize/permission-contract.test.mjs
-@@ -0,0 +1,830 @@
+@@ -0,0 +1,1025 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, existsSync } from "node:fs"
 +import { stripTypeScriptTypes } from "node:module"
@@ -4996,11 +5098,18 @@ index 0000000000000000000000000000000000000000..39e7803209a1a03654dc21942e65da63
 +  "node:path": path,
 +  "@opencode/schema/personalize/permission-policy": policy,
 +})
++const scanner = load(path.join(source, "packages/core/src/shell/scan.ts"), {})
++const scanGuard = (readFileSync, platform) => load(path.join(root, "packages/core/src/personalize/drive-scan.ts"), {
++  "node:path": path, "node:fs": { readFileSync }, "../shell/scan.js": scanner,
++}, { platform }).driveScanWarning
++const driveScanWarning = scanGuard(() => assert.fail("not a Linux location"), "win32")
 +const { wholeCommandPattern } = load(path.join(root, "packages/core/src/personalize/whole-command.ts"), {
-+  "../shell/scan.js": load(path.join(source, "packages/core/src/shell/scan.ts"), {}),
++  "../shell/scan.js": scanner,
 +})
++const protectedCommands = load(path.join(root, "packages/core/src/personalize/protected-shell.ts"), { "node:path": path })
 +const engine = load(path.join(root, "packages/core/src/personalize/permission-policy.ts"), {
 +  "./whole-command.js": { wholeCommandPattern },
++  "./protected-shell.js": protectedCommands,
 +  "node:crypto": { createHash },
 +  "node:path": path,
 +  "drizzle-orm": {},
@@ -5013,7 +5122,171 @@ index 0000000000000000000000000000000000000000..39e7803209a1a03654dc21942e65da63
 +  "../permission/policy.js": {},
 +})
 +const { Effect } = await import(process.env.PERSONALIZE_EFFECT ?? "effect")
-+const { filesystemMetadata, filesystemReadMetadata, externalMetadata } = load(path.join(root, "packages/core/src/personalize/filesystem-permission.ts"), {
++
++test("Windows shell preflight rejects discovery and POSIX launches, not their literal text", () => {
++  const { shellPreflight } = load(path.join(root, "packages/core/src/personalize/shell-preflight.ts"), {
++    "node:path": path, "../shell/scan.js": scanner,
++  })
++  const local = { environment: { local: true } }
++  const check = (command, shell = "powershell.exe", target = local, platform = "win32") =>
++    shellPreflight({ command, shell }, target, platform)
++  for (const command of [
++    "pwd; ls -la; ls -la 'X:\\fixture.bat'; which powershell; which pwsh",
++    "pwd", "Get-Location", "Get-ChildItem -Force", "dir", "ls -al 'X:\\fixture.bat'",
++    "which pwsh", "Get-Command powershell,pwsh", "where.exe bash", "command -v sh",
++    "git status && which pwsh", "Get-Date\npwd", "echo $(pwd)", "$PSVersionTable", "whoami",
++    "Get-ChildItem -LiteralPath . -Force", "gci Env:", "Write-Host \"$PWD\"", "cmd /c where pwsh",
++    "wsl -d Ubuntu /bin/sh -c test", "busybox sh -c echo", "git status; Write-Output $PSVersionTable",
++    "sh -c 'echo ok'", "bash -lc 'pwd'", "& 'C:\\Program Files\\Git\\bin\\bash.exe' -c 'echo ok'",
++    "git status; /bin/sh build.sh", "cmd.exe /c sh -c echo", "wsl.exe --exec bash -lc test",
++    "pwsh -NoProfile -Command 'pwd; ls -la'", "Start-Process -FilePath bash.exe",
++  ]) assert.match(check(command), /Windows.*PowerShell/, command)
++  for (const command of [
++    "$env:OS", "[Environment]::OSVersion.Platform", "Write-Output $env:OS",
++    "Get-ChildItem -LiteralPath 'D:\\work\\src' -Force", "Get-ChildItem X:\\data -Recurse",
++    "Get-Content -LiteralPath '.\\tool.sh'", "git status --short", "rg -n 'which pwsh' src",
++    "Write-Output 'pwd; ls -la; sh -c test'", "Write-Host 'bash.exe'", "echo hello > file.txt",
++    "Get-Process | Where-Object Name -eq pwsh", "git switch bash", "node .\\scripts\\build.js",
++    "Write-Output '$PWD'", "Write-Host 'Get-Location; which sh'", "Get-Content .\\which.txt",
++    "$env:PATH = 'C:\\build;' + $env:PATH; node build.js", "Get-Process | where Name -eq pwsh",
++  ]) assert.equal(check(command), undefined, command)
++  assert.match(check("git status", "C:\\Git\\bin\\sh.exe"), /Windows.*PowerShell/)
++  assert.equal(check("pwd; ls -la", "/bin/bash", local, "linux"), undefined)
++  assert.equal(check("pwd", "/bin/sh", { environment: { local: false } }), undefined)
++  assert.equal(check("pwd", "/bin/sh", { ...local, machine: "gpu" }), undefined)
++})
++
++test("drive boundaries use the location, not a shell-selected cwd or a literal pattern", () => {
++  const shell = (command, cwd = "D:/work", program = "powershell.exe") =>
++    driveScanWarning("D:/work", { action: "shell", resources: [command],
++      metadata: { unknownCommand: command, unknownCwd: cwd, unknownShell: program } })
++  for (const command of [
++    "rg needle src", "Get-ChildItem -Recurse d:\\work", "echo 'dir X:\\'",
++    "rg -n 'X:/data' docs", "Write-Output 'Get-ChildItem X:\\data'", "cat X:/docs/one.txt",
++  ]) assert.equal(shell(command), undefined, command)
++  for (const command of [
++    "Get-ChildItem -Path X:\\data -Recurse", "dir /s x:\\", "rg --files X:/", "ls X:\\docs",
++    "gci '\\\\?\\X:\\docs'", "cmd /c dir X:\\docs", "rg needle x:/data", "find /mnt/x -type f",
++    "node -e \"require('fs').readdirSync('X:/docs')\"",
++  ]) assert.match(shell(command), /Cross-drive scan: D:\\work -> X:\\/, command)
++  assert.equal(shell("Get-ChildItem -LiteralPath 'X:\\Private Docs\\Accounts' -Recurse"),
++    "Cross-drive scan: D:\\work -> X:\\Private Docs\\Accounts (Get-ChildItem, recursive)")
++  assert.equal(shell("rg -n 'not-a-path' X:/docs/finance X:/docs/admin"),
++    "Cross-drive scan: D:\\work -> X:\\docs\\finance (rg, recursive); X:\\docs\\admin (rg, recursive)")
++  assert.equal(shell("rg --files .", "X:/other/project"),
++    "Cross-drive scan: D:\\work -> X:\\other\\project (rg, recursive)")
++  assert.match(shell("rg --files src", "X:/other/project"), /X:\\other\\project\\src \(rg, recursive\)/)
++  assert.equal(shell(`python -c "import os; print(list(os.walk('X:/Private Docs/Accounts')))"`),
++    "Cross-drive scan: D:\\work -> X:\\Private Docs\\Accounts (walk)")
++  assert.match(shell("Get-ChildItem -Recurse $path"), /\$path.*Get-ChildItem.*unresolved drive/)
++  assert.doesNotMatch(shell("rg -n 'do-not-copy-this-pattern' X:/docs"), /do-not-copy/)
++  assert.match(shell("ls -R .", "X:/docs", "/bin/bash"), /Cross-drive scan/)
++  assert.match(shell("find /x/docs", "D:/work", "bash.exe"), /Cross-drive scan/)
++  assert.match(shell("rg --files .."), /Whole-drive scan/)
++  assert.match(shell("Get-ChildItem -Recurse $path"), /unresolved drive/)
++  assert.match(shell("Get-PSDrive | ForEach-Object { gci $_.Root -Recurse }"), /unresolved drive/)
++  const listing = (directory, file, machine) => driveScanWarning(directory, { action: "read", resources: [file] },
++    { operations: ["read"], paths: [file], access: "listing", machine })
++  assert.match(listing("D:/work", "D:/"), /Whole-drive scan/)
++  assert.match(listing("/home/dev", "/"), /Whole-drive scan/)
++  assert.equal(listing("D:/work", "\\\\server\\share\\docs"),
++    "Cross-drive scan: D:\\work -> \\\\server\\share\\docs (directory listing)")
++  const unsafe = listing("D:/work", "X:/private/\x1b[2J\u202efiles\nbad")
++  assert.doesNotMatch(unsafe, /[\x1b\u202e\n]/)
++  assert.match(unsafe, /private.*\\u001b.*\\u202e.*files\\u000abad/)
++  assert.equal(listing("D:/work", "D:/work/src"), undefined)
++  assert.equal(listing("D:/work", "X:/docs", "other-machine"), undefined)
++})
++
++test("Linux scans use the nearest namespace mount, including nested and escaped bind mounts", () => {
++  let table = [
++    "1 0 8:1 / / rw - ext4 /dev/root rw",
++    "2 1 8:2 / /work rw shared:1 - ext4 /dev/work rw",
++    "3 1 8:3 / /media/My\\040Disk rw - ext4 /dev/disk rw",
++    "4 2 8:2 /export /work/project/vendor rw - ext4 /dev/work rw",
++    "5 1 0:1 / /mnt/d rw - 9p D: rw",
++    "6 5 8:4 / /mnt/d/nested rw - ext4 /dev/nested rw",
++    "7 1 8:5 / /Case\\134Name rw - ext4 /dev/other rw",
++  ].join("\n") + "\n"
++  let reads = 0
++  const guard = scanGuard((file) => {
++    assert.equal(file, "/proc/self/mountinfo")
++    reads++
++    if (table === undefined) throw new Error("proc unavailable")
++    return table
++  }, "linux")
++  const directory = "/work/project"
++  const listing = (file, recursive = false, machine) => guard(directory,
++    { action: "read", resources: [file], metadata: recursive ? { filesystemReadScope: "recursive" } : {} },
++    { operations: ["read"], paths: [file], access: recursive ? "content" : "listing", machine })
++  const shell = (command, cwd = directory) => guard(directory, { action: "shell", resources: [command],
++    metadata: { unknownCommand: command, unknownCwd: cwd, unknownShell: "/bin/bash" } })
++  assert.equal(shell("echo hello"), undefined)
++  assert.equal(listing("/media/My Disk", false, "other-machine"), undefined)
++  assert.equal(reads, 0)
++  assert.match(listing("/media/My Disk/docs"), /Cross-drive scan: \/work\/project -> \/media\/My Disk/)
++  assert.equal(reads, 1)
++  assert.match(listing("/work"), /Whole-drive scan/)
++  assert.match(listing("/workbench"), /Cross-drive scan/)
++  assert.match(listing("/Work"), /Cross-drive scan/)
++  assert.equal(listing("/work/project/src"), undefined)
++  assert.equal(listing(directory), undefined)
++  assert.match(listing(directory, true), /\/work\/project\/vendor .*under \/work\/project/)
++  assert.match(listing("/mnt/d/nested/files"), /\/mnt\/d\/nested/)
++  assert.match(listing("/Case\\Name/docs"), /Case\\Name/)
++  assert.match(shell("find 'vendor/lib' -type f"), /vendor/)
++  assert.match(shell("rg --files vendor"), /vendor/)
++  assert.match(shell("find ."), /vendor/)
++  assert.match(shell("find -type f"), /vendor/)
++  assert.match(shell("rg needle"), /vendor/)
++  assert.equal(shell("find '/media/My Disk/docs'"),
++    "Cross-drive scan: /work/project -> /media/My Disk/docs (find, recursive; mount /media/My Disk)")
++  assert.match(shell("ls -l .", "/media/My Disk/docs"), /My Disk/)
++  assert.match(shell("bash -lc 'find /mnt/d/nested'"), /\/mnt\/d\/nested/)
++  assert.equal(shell("rg -n '/media/My Disk' src"), undefined)
++  assert.equal(shell("rg --files src"), undefined)
++  assert.equal(shell("/usr/bin/find src"), undefined)
++  assert.equal(shell("find ./src -type f"), undefined)
++  table += "8 2 8:6 / /work/project/src rw - ext4 /dev/new rw\n"
++  assert.match(shell("find ./src -type f"), /\/work\/project\/src/)
++  for (table of ["", "invalid", undefined]) assert.match(listing("/work/src"), /\/work\/src .*unresolved drive.*mount table/)
++})
++
++test("protected-shell checks the full invocation, scanner resources and search inputs", () => {
++  const required = protectedCommands.protectedShell(["D:\\work\\private", "/work/secret.json"])
++  for (const [program, command, expected] of [
++    ["powershell.exe", "Write-Host 'D:\\work\\PRIVATE\\settings.json'", false],
++    ["pwsh", "Select-String -Path .\\src\\test.ts -Pattern 'OPENCODE_CONFIG|OPENCODE_SERVICE_FILE'", false],
++    ["pwsh", "Select-String -Path private\\settings.json -Pattern 'OPENCODE_CONFIG'", true],
++    ["pwsh", "Select-String '-Pattern' 'OPENCODE_CONFIG' -Path docs", true],
++    ["pwsh", "rg 'OPENCODE_CONFIG' private/file", true],
++    ["pwsh", "rg 'OPENCODE_CONFIG' D:/work", true],
++    ["pwsh", "Write-Output example -OutVariable env:OPENCODE_CONFIG", true],
++    ["pwsh", "rg -n OPENCODE_CONFIG ./src", false],
++    ["/bin/bash", "grep -F 'OPENCODE_CONFIG' ./src/main.ts", false],
++    ["/bin/sh", "printf '%s\\n' 'OPENCODE_CONFIG'", false],
++    ["/bin/sh", "grep OPENCODE_CONFIG secret.json", true],
++    ["/bin/sh", "rg 'OPENCODE_CONFIG' ../outside", true],
++    ["/bin/sh", "rg 'OPENCODE_CONFIG' .config//opencode/auth.json", true],
++    ["/bin/sh", "echo OPENCODE_CONFIG > target", true],
++    ["/bin/sh", "echo OPENCODE_CONFIG; cat target", true],
++    ["/bin/sh", "echo \"${OPENCODE_CONFIG}\"", true],
++  ]) {
++    const posix = program.startsWith("/")
++    const result = posix ? scanner.scan(command) : scanner.scanPowerShell(command)
++    assert.equal(result.kind, "scanned", command)
++    const resources = result.commands.map((part) => part.resource)
++    const metadata = { unknownCommand: command, unknownShell: program, unknownCwd: posix ? "/work" : "D:/work" }
++    assert.equal(required(resources, metadata), expected, command)
++  }
++  const reference = "echo OPENCODE_CONFIG"
++  assert.ok(required([reference], { reason: "opaque" }))
++  assert.ok(required([reference], { unknownCommand: "echo harmless" }))
++  assert.ok(required(["cat D:/work/private/data"], { unknownCommand: reference }))
++  assert.ok(required([reference], { unknownShell: "cmd.exe" }))
++  assert.ok(required(['echo "OPENCODE_CONFIG\\" "|whoami"']))
++})
++const { bindFileAccess, mutationStat, filesystemMetadata, filesystemReadMetadata, externalMetadata } = load(path.join(root, "packages/core/src/personalize/filesystem-permission.ts"), {
 +  "node:path": path,
 +  effect: { Effect },
 +  "@opencode/schema/personalize/permission-policy": policy,
@@ -5064,13 +5337,21 @@ index 0000000000000000000000000000000000000000..39e7803209a1a03654dc21942e65da63
 +  const target = {
 +    absolute: "/sandbox/dir", machine: "wrk_test",
 +    externalDirectory: { directory: "/sandbox/dir", resource: "wrk_test:/sandbox/dir" },
-+    environment: { id: "wrk_test", path: path.posix, files: {
++    environment: { id: "wrk_test", available: true, path: path.posix, files: {
 +      stat: () => Effect.sync(() => { stats++; return { type: "directory" } }),
 +    } },
 +  }
++  const bare = { ...target, environment: { ...target.environment, available: false } }
++  const noPlane = await Effect.runPromise(filesystemReadMetadata(bare, { availability: () => Effect.succeed({ _tag: "Ready" }) }))
++  assert.equal(policy.readFacts({ metadata: noPlane }).access, "content")
 +  const cold = await Effect.runPromise(filesystemReadMetadata(target, { availability: () => Effect.succeed({ _tag: "Cold" }) }))
 +  assert.equal(stats, 0)
 +  assert.equal(policy.readFacts({ metadata: cold }).access, "content")
++  const access = bindFileAccess({ authorizeExternal: () => Effect.fail("denied") }, {
++    availability: () => Effect.succeed({ _tag: "Cold" }),
++  })
++  assert.equal(await Effect.runPromise(mutationStat(access, target, {}).pipe(Effect.flip)), "denied")
++  assert.equal(stats, 0, "an unapproved cold destination must not be probed for create vs update")
 +  const warm = await Effect.runPromise(filesystemReadMetadata(target, { availability: () => Effect.succeed({ _tag: "Ready" }) }))
 +  assert.equal(stats, 1)
 +  assert.equal(policy.readFacts({ metadata: warm }).access, "listing")
@@ -5085,7 +5366,10 @@ index 0000000000000000000000000000000000000000..39e7803209a1a03654dc21942e65da63
 +      "node:path": path, effect: { Effect },
 +      "@opencode/schema/personalize/permission-policy": policy,
 +      "../environment/index.js": {},
-+      "../file-access.js": { FileAccess: { always: (target) => target.resource } },
++      "../file-access.js": { FileAccess: {
++        always: (target) => target.resource,
++        aliases: ([target]) => target.machine ? {} : { [target.resource]: [target.absolute] },
++      } },
 +      "../permission.js": { Permission: { invocation: (context) => context } },
 +    },
 +  )
@@ -5100,14 +5384,18 @@ index 0000000000000000000000000000000000000000..39e7803209a1a03654dc21942e65da63
 +  }
 +  const events = []
 +  const write = makeFileWritePermissions({
++    authorize: (permission, target, context, preview) => permission.assert({
++      ...context, action: "edit", resources: [target.resource], metadata: preview,
++    }, { aliases: target.machine ? {} : { [target.resource]: [target.absolute] } }),
 +    access: {
 +      resolve: () => Effect.succeed(target),
 +      authorizeExternal: (_targets, _context, metadata) => Effect.sync(() => {
 +        events.push({ type: "external", facts: policy.readFacts({ metadata }) })
 +      }),
 +    },
-+    permission: { assert: (input) => Effect.sync(() => {
-+      events.push({ type: input.action, facts: policy.readFacts(input) })
++    permission: { assertNotDenied: () => Effect.void, assert: (input, options) => Effect.sync(() => {
++      events.push({ type: input.action, facts: policy.readFacts(input), aliases: options.aliases })
++      if (input.metadata.files) input.metadata.files[0].patch = "mutated"
 +    }) },
 +  })
 +  const context = { sessionID: "ses_write" }
@@ -5125,6 +5413,15 @@ index 0000000000000000000000000000000000000000..39e7803209a1a03654dc21942e65da63
 +  await Effect.runPromise(write.authorize(target, context))
 +  assert.deepEqual(events.map((event) => event.type), ["external", "edit"])
 +  assert.ok(events.every((event) => event.facts.operations.join() === "update"))
++  events.length = 0
++  const local = { ...target, absolute: "/project/other", resource: "other", machine: undefined,
++    environment: { path: path.posix, files: { stat: () => Effect.fail({ _tag: "Environment.NotFound" }) } } }
++  const preview = { filepath: "file, other", diff: "combined", files: [{ patch: "original" }] }
++  await Effect.runPromise(write.authorize([target, local], context, preview))
++  assert.deepEqual(events.map((e) => [e.facts.machine, e.facts.operations, e.aliases]), [
++    ["pro", ["update"], {}], [undefined, ["create"], { other: ["/project/other"] }],
++  ])
++  assert.equal(preview.files[0].patch, "original")
 +})
 +
 +test("direct literal PowerShell file writes use create/update CRUD rather than shell approval", async () => {
@@ -6176,10 +6473,10 @@ index 0000000000000000000000000000000000000000..a8628e9f5954f25e1389f3c04daddf9d
 +}
 diff --git a/packages/core/src/personalize/checked-publication.ts b/packages/core/src/personalize/checked-publication.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a9f1b2dd3f7cc865fb931bc1f282416c56d756c
+index 0000000000000000000000000000000000000000..178a5c8e12ff5cb401dc427e411e75530e25be22
 --- /dev/null
 +++ b/packages/core/src/personalize/checked-publication.ts
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,83 @@
 +import { Deferred, Effect, PubSub } from "effect"
 +import type { Event } from "@opencode/schema/event"
 +import type { PublishOptions, Subscriber } from "../bus.js"
@@ -6200,19 +6497,26 @@ index 0000000000000000000000000000000000000000..5a9f1b2dd3f7cc865fb931bc1f282416
 +// Entries exist only for the supervised worker's lifetime.
 +const receipts = new WeakMap<Event.Payload, (committed: Event.Payload) => Effect.Effect<void>>()
 +
-+/** The explicit Bus seam calls this AFTER SQLite commits and BEFORE delivery. */
-+export const acknowledgeCommit = (proposal: Event.Payload, committed: Event.Payload) => Effect.suspend(() => {
-+  const receipt = receipts.get(proposal)
-+  return receipt ? receipt(committed) : Effect.void
-+})
++type Item<C> = {
++  readonly definition: Event.DurableDefinition
++  readonly event: Event.Payload
++  readonly commit?: PublishOptions<C>["commit"]
++}
++
++/** Checked grants use a singleton batch. Never acknowledge a sibling, replay,
++ * or ordinary publish by event ID. This runs after SQLite and before delivery. */
++export function acknowledgeCommit(items: readonly Pick<Item<never>, "event">[], events: readonly Event.Payload[]) {
++  if (items.length !== 1 || events.length !== 1) return Effect.void
++  return receipts.get(items[0].event)?.(events[0]) ?? Effect.void
++}
 +
 +export const makeCheckedPublisher = Effect.fn("Bus.makeCheckedPublisher")(function* (deps: {
 +  listeners: readonly Subscriber[]
 +  locks: KeyedMutex.KeyedMutex<string>
 +  makePayload: (definition: Event.Definition, data: unknown, options?: PublishOptions<unknown>) => Effect.Effect<Event.Payload>
 +  aggregateID: (type: string, aggregate: string, data: unknown) => Effect.Effect<string>
-+  commit: <C = never>(definition: Event.DurableDefinition, event: Event.Payload, input: undefined, commit?: PublishOptions<C>["commit"]) =>
-+    Effect.Effect<{ event: Event.Payload } | void, C>
++  commit: <C = never>(items: readonly Item<C>[], aggregateID: string) =>
++    Effect.Effect<{ events: readonly Event.Payload[] } | void, C>
 +  live: PubSub.PubSub<Event.Payload>
 +  typed: ReadonlyMap<string, ReadonlySet<PubSub.PubSub<Event.Payload>>>
 +}) {
@@ -6233,13 +6537,14 @@ index 0000000000000000000000000000000000000000..5a9f1b2dd3f7cc865fb931bc1f282416
 +      // Retain the aggregate lock through observation, but release the caller
 +      // at the transaction receipt. Delivery cannot reverse a successful grant.
 +      yield* deps.locks.withLock(aggregateID)(Effect.gen(function* () {
-+        const committed = yield* deps.commit(definition, proposal, undefined, options.commit)
-+        if (!committed) return yield* Effect.die(new Error("Checked publication did not commit"))
++        const committed = yield* deps.commit([{ definition, event: proposal, commit: options.commit }], aggregateID)
++        if (!committed || committed.events.length !== 1) return yield* Effect.die(new Error("Checked publication did not commit"))
++        const [event] = committed.events
 +        // The stock commit already routed the event and woke durable readers.
 +        // Live precedes typed delivery, whose subscribers may publish followups.
-+        yield* PubSub.publish(deps.live, committed.event)
-+        const typed = deps.typed.get(committed.event.type)
-+        if (typed) yield* Effect.forEach(typed, (subscriber) => PubSub.publish(subscriber, committed.event), { discard: true })
++        yield* PubSub.publish(deps.live, event)
++        const typed = deps.typed.get(event.type)
++        if (typed) yield* Effect.forEach(typed, (subscriber) => PubSub.publish(subscriber, event), { discard: true })
 +      })).pipe(
 +        Effect.catchCause((cause) => Deferred.failCause(receipt, cause).pipe(
 +          Effect.flatMap((failed) => failed ? Effect.void : Effect.logError("Committed event delivery failed", {
@@ -6257,13 +6562,13 @@ index 0000000000000000000000000000000000000000..5a9f1b2dd3f7cc865fb931bc1f282416
 +})
 diff --git a/packages/core/src/personalize/filesystem-permission.ts b/packages/core/src/personalize/filesystem-permission.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f7e0447c6e53f3c7034defc75ab62c67645b62f3
+index 0000000000000000000000000000000000000000..7019ed42fc810c0031ba4aa326fbd15375191a8f
 --- /dev/null
 +++ b/packages/core/src/personalize/filesystem-permission.ts
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,166 @@
 +import path from "node:path"
 +import { Effect } from "effect"
-+import type { FileDiff } from "@opencode/schema/file-diff"
++import type { FileWrite } from "../file-write.js"
 +import { metadataKey, readFacts, withFacts, type Facts, type Operation } from "@opencode/schema/personalize/permission-policy"
 +import { Environment } from "../environment/index.js"
 +import type { Environments } from "../environments.js"
@@ -6272,6 +6577,30 @@ index 0000000000000000000000000000000000000000..f7e0447c6e53f3c7034defc75ab62c67
 +
 +type Files = Environment.Interface["files"]
 +type Metadata = Permission.AssertInput["metadata"]
++type Access = Pick<FileAccess.Interface, "resolve" | "authorizeExternal">
++type Availability = Pick<Environments.Interface, "availability">
++
++// The stock layer already owns Environments. Keep its lookup scoped to that
++// instance rather than adding a dependency to every tool and plugin.
++const availability = new WeakMap<Access, Availability>()
++export function bindFileAccess(access: FileAccess.Interface, environments: Availability) {
++  availability.set(access, environments)
++  return access
++}
++
++/** On cold external targets obtain the stock boundary before probing existence.
++ * This never substitutes for the subsequent operation-specific authorization. */
++export const mutationStat = Effect.fnUntraced(function* (
++  access: Access, target: FileAccess.Target, context: FileAccess.Invocation,
++) {
++  const environments = availability.get(access)
++  if (target.externalDirectory && !target.environment.local && environments) {
++    const state = yield* environments.availability(target.environment.id)
++    if (state._tag === "Unavailable") return yield* new Environment.Failed({ path: target.absolute, cause: state.error })
++    if (state._tag === "Cold") yield* access.authorizeExternal([target], context)
++  }
++  return yield* optionalStat(target.environment.files, target.absolute)
++})
 +
 +/** One stat policy for reads and writes: missing is distinct from inaccessible. */
 +export const optionalStat = (files: Files, file: string) => files.stat(file).pipe(
@@ -6329,81 +6658,108 @@ index 0000000000000000000000000000000000000000..f7e0447c6e53f3c7034defc75ab62c67
 +
 +/** Add facts to stock authorization; never resolve paths or recreate its requests. */
 +export function filesystemReadMetadata(
-+  target: FileAccess.Target, environments: Pick<Environments.Interface, "availability">,
++  target: FileAccess.Target, environments: Availability,
 +) {
 +  return Effect.gen(function* () {
-+  // The upstream resolver deliberately avoids waking a cold sandbox before approval.
-+  // An unknown target is conservatively content, never eligible for listing-only grants.
-+  const state = yield* environments.availability(target.environment.id)
-+  if (state._tag === "Unavailable") return yield* new Environment.Failed({ path: target.absolute, cause: state.error })
-+  const stat = state._tag === "Ready" ? yield* optionalStat(target.environment.files, target.absolute) : undefined
-+  return filesystemMetadata([target], ["read"], stat?.type === "directory" ? "listing" : "content")
++    // A bare local handle reports Ready but has no execution plane. As for
++    // cold sandboxes, don't stat it or grant listing-only access by inference.
++    if (!target.environment.available) return filesystemMetadata([target], ["read"], "content")
++    const state = yield* environments.availability(target.environment.id)
++    if (state._tag === "Unavailable") return yield* new Environment.Failed({ path: target.absolute, cause: state.error })
++    const stat = state._tag === "Ready" ? yield* optionalStat(target.environment.files, target.absolute) : undefined
++    return filesystemMetadata([target], ["read"], stat?.type === "directory" ? "listing" : "content")
 +  })
 +}
 +
++// Stock constructs the request, save patterns, invocation and exact aliases.
++// Decorate just this assertion; never change the shared Permission service.
++export function authorizeMutation(
++  stock: typeof FileWrite.authorize,
++  permission: Permission.Interface,
++  target: FileAccess.Target,
++  context: FileAccess.Invocation,
++  operation: Operation,
++  preview?: Parameters<FileWrite.Interface["authorize"]>[2],
++) {
++  return stock({
++    ...permission,
++    assert: (input, options) => permission.assert({
++      ...input,
++      metadata: filesystemMetadata([target], [operation], undefined, structuredClone(input.metadata)),
++    }, options),
++  }, target, context, preview)
++}
++
 +export function makeFileWritePermissions(deps: {
-+  readonly access: Pick<FileAccess.Interface, "resolve" | "authorizeExternal">
-+  readonly permission: Pick<Permission.Interface, "assert">
++  readonly access: Access
++  readonly permission: Permission.Interface
++  readonly authorize: typeof FileWrite.authorize
 +}) {
 +  const externalApproved = new WeakMap<FileAccess.Target, Operation>()
-+  const operation = (target: FileAccess.Target) => optionalStat(target.environment.files, target.absolute).pipe(
-+    Effect.map((stat): Operation => stat ? "update" : "create"),
-+  )
++  const operation = Effect.fnUntraced(function* (target: FileAccess.Target, context: FileAccess.Invocation) {
++    // Preserve a policy deny even on a missing execution plane. Don't invoke
++    // evaluation hooks twice on successful writes or turn I/O errors into creates.
++    const stat = yield* mutationStat(deps.access, target, context).pipe(
++      Effect.catchTag("Environment.Failed", (error) => Effect.andThen(deps.permission.assertNotDenied({
++        action: "edit", resources: [target.resource], ...Permission.invocation(context),
++      }, { aliases: FileAccess.aliases([target]) }), Effect.fail(error))),
++    )
++    return stat ? "update" as const : "create" as const
++  })
 +  const target = Effect.fn("FileWrite.target")(function* (file: string, context: FileAccess.Invocation) {
 +    const target = yield* deps.access.resolve({ path: file, kind: "file" })
-+    const kind = yield* operation(target)
++    const kind = yield* operation(target, context)
 +    yield* deps.access.authorizeExternal([target], context, filesystemMetadata([target], [kind]))
 +    externalApproved.set(target, kind)
 +    return target
 +  })
 +  const authorize = Effect.fn("FileWrite.authorize")(function* (
-+    target: FileAccess.Target, context: FileAccess.Invocation, preview?: FileDiff.Info,
++    input: Parameters<FileWrite.Interface["authorize"]>[0], context: FileAccess.Invocation,
++    preview?: Parameters<FileWrite.Interface["authorize"]>[2],
 +  ) {
-+    const kind = yield* operation(target)
-+    const metadata = filesystemMetadata([target], [kind], undefined, preview ? { files: [preview] } : undefined)
-+    // authorize() retains stock's contract: its caller obtained external access.
-+    // Only target() owns a recorded CRUD-specific external approval to refresh
-+    // if create changed to update (or vice versa) while that prompt was pending.
-+    // Machine transfers authorize both endpoints themselves before calling here.
-+    if (externalApproved.has(target) && externalApproved.get(target) !== kind) {
-+      yield* deps.access.authorizeExternal([target], context, metadata)
-+      externalApproved.set(target, kind)
++    // A batch can mix create/update or even machines. Keep each target bound
++    // to its own operation and aliases; never authorize their cross product.
++    for (const target of "resource" in input ? [input] : input) {
++      const kind = yield* operation(target, context)
++      // Transfers obtain external access separately. Refresh only approvals
++      // acquired by target() whose requested operation has since changed.
++      if (externalApproved.has(target) && externalApproved.get(target) !== kind) {
++        yield* deps.access.authorizeExternal([target], context, filesystemMetadata([target], [kind]))
++        externalApproved.set(target, kind)
++      }
++      yield* authorizeMutation(deps.authorize, deps.permission, target, context, kind, preview)
 +    }
-+    yield* deps.permission.assert({
-+      action: "edit", resources: [target.resource], save: [FileAccess.always(target)], metadata,
-+      ...Permission.invocation(context),
-+    })
 +  })
 +  return { target, authorize }
 +}
 diff --git a/packages/core/src/personalize/patch-permission.ts b/packages/core/src/personalize/patch-permission.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..6d4ec3c847378667f92b45eaa16a0889a0d7d840
+index 0000000000000000000000000000000000000000..8fb15cebb33da7fd1a45f14c8b993cba48ab4fe1
 --- /dev/null
 +++ b/packages/core/src/personalize/patch-permission.ts
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,98 @@
 +import { ToolFailure } from "@opencode/ai/effect"
 +import { PatchApproval } from "./permission-hook"
 +import { Effect } from "effect"
 +import { randomUUID } from "node:crypto"
 +import { Environment } from "../environment/index.js"
 +import { exclusiveCreateTarget, proposedPatch } from "./paired-patch.js"
-+import type { FileDiff } from "@opencode/schema/file-diff"
++import type { FileWrite } from "../file-write.js"
 +import type { Operation } from "@opencode/schema/personalize/permission-contract"
 +import type { Patch } from "@opencode/util/patch"
 +import { FileAccess } from "../file-access.js"
 +import { Permission } from "../permission.js"
-+import { filesystemMetadata, optionalStat } from "./filesystem-permission.js"
++import { authorizeMutation, filesystemMetadata, mutationStat, optionalStat } from "./filesystem-permission.js"
 +
 +/** Per-invocation authorization ledger; patch parsing, previews and writes stay stock. */
 +export function makePatchPermissions(deps: {
 +  access: Pick<FileAccess.Interface, "resolve" | "authorizeExternal">
-+  permission: Pick<Permission.Interface, "assert" | "assertNotDenied">
++  permission: Permission.Interface
 +  context: FileAccess.Invocation
 +  updates: ReadonlyMap<string, { target: FileAccess.Target; content: string | null }>
 +}) {
 +  const needs: { target: FileAccess.Target; operation: Operation }[] = []
-+  const recheck: Permission.AssertInput[] = []
++  const recheck: Parameters<Permission.Interface["assertNotDenied"]>[] = []
 +  // No timer around writes. Only authorization before the first mutation may expire.
 +  const approval = <A, E, R>(target: FileAccess.Target, operation: Operation, wait: Effect.Effect<A, E, R>) =>
 +    Effect.suspend(() => {
@@ -6420,9 +6776,9 @@ index 0000000000000000000000000000000000000000..6d4ec3c847378667f92b45eaa16a0889
 +    })
 +  const authorizeTarget = Effect.fnUntraced(function* (target: FileAccess.Target, operation?: Operation) {
 +    const key = FileAccess.key(target)
-+    const exists = deps.updates.has(key) ? deps.updates.get(key)!.content !== null
-+      : !!(yield* optionalStat(target.environment.files, target.absolute))
-+    const actual = operation ?? (exists ? "update" : "create")
++    // A known update/delete must not wake a cold target before external approval.
++    const actual = operation ?? ((deps.updates.has(key) ? deps.updates.get(key)!.content !== null
++      : yield* mutationStat(deps.access, target, deps.context)) ? "update" : "create")
 +    needs.push({ target, operation: actual })
 +    if (target.externalDirectory) {
 +      yield* approval(target, actual, deps.access.authorizeExternal([target], deps.context, filesystemMetadata([target], [actual], undefined, {
@@ -6457,9 +6813,9 @@ index 0000000000000000000000000000000000000000..6d4ec3c847378667f92b45eaa16a0889
 +          save: literal ? [ext.resource] : undefined }
 +        const mutation = { ...common, action: "edit", resources: [target.resource],
 +          save: literal ? [target.resource] : undefined }
-+        const checks = [boundary, mutation]
-+        for (const check of checks) yield* deps.permission.assertNotDenied(check)
-+        yield* Effect.all(checks.map(check => approval(target, op, deps.permission.assert(check))), { concurrency: 2 })
++        const checks: typeof recheck = [[boundary], [mutation, { aliases: FileAccess.aliases([target]) }]]
++        for (const check of checks) yield* deps.permission.assertNotDenied(...check)
++        yield* Effect.all(checks.map(check => approval(target, op, deps.permission.assert(...check))), { concurrency: 2 })
 +        recheck.push(...checks)
 +        return { target: op === "create" ? exclusiveCreateTarget(target) : target, resolveTarget: () => Effect.succeed(target) }
 +      }
@@ -6471,17 +6827,12 @@ index 0000000000000000000000000000000000000000..6d4ec3c847378667f92b45eaa16a0889
 +    const resolveTarget = (_value: string) => moves ? authorizeTarget(move) : Effect.succeed(target)
 +    return { target, resolveTarget }
 +  })
-+  const assert = Effect.fnUntraced(function* (targets: readonly FileAccess.Target[], files: readonly FileDiff.Info[]) {
-+    for (const need of needs) yield* approval(need.target, need.operation, deps.permission.assert({
-+      action: "edit", resources: [need.target.resource], save: [FileAccess.always(need.target)],
-+      metadata: filesystemMetadata([need.target], [need.operation], undefined, {
-+        filepath: targets.map((target) => target.resource).join(", "),
-+        diff: files.map((file) => `${file.patch}\n`).join(""),
-+        files,
-+      }),
-+      ...Permission.invocation(deps.context),
-+    }))
-+    for (const check of recheck) yield* deps.permission.assertNotDenied(check)
++  const assert = Effect.fnUntraced(function* (
++    stock: typeof FileWrite.authorize, preview: Parameters<FileWrite.Interface["authorize"]>[2],
++  ) {
++    for (const { target, operation } of needs)
++      yield* approval(target, operation, authorizeMutation(stock, deps.permission, target, deps.context, operation, preview))
++    for (const check of recheck) yield* deps.permission.assertNotDenied(...check)
 +  })
 +  return { prepare, assert }
 +}
@@ -6516,12 +6867,13 @@ index 0000000000000000000000000000000000000000..0786d62d9f2c466286d1268a709445de
 +)
 diff --git a/packages/core/src/personalize/permission-node.ts b/packages/core/src/personalize/permission-node.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..e2e781b31bfe231522168d68ab8d0373b27ae267
+index 0000000000000000000000000000000000000000..5c881150f969edeba72806edaf08f075a72afc4d
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-node.ts
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,79 @@
 +import type { Config } from "../config.js"
 +import type { Environment } from "../environment/index.js"
++import type { Flag } from "../flag.js"
 +import type { Machines } from "../machine/machines.js"
 +import { Context, Effect, Layer } from "effect"
 +import type { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -6535,9 +6887,10 @@ index 0000000000000000000000000000000000000000..e2e781b31bfe231522168d68ab8d0373
 +import type { PluginHooks } from "../plugin/hooks.js"
 +import { Database } from "../database/database.js"
 +
-+type Services = Config.Service | Environment.Service | Machines.Service | Bus.Service | Location.Service | Agent.Service | SessionStore.Service |
++type Services = Config.Service | Environment.Service | Flag.Service | Machines.Service | Bus.Service | Location.Service | Agent.Service | SessionStore.Service |
 +  PermissionSaved.Service | PluginHooks.Service
 +type Binding = {
++  directory: string
 +  db: Database.Interface["db"]
 +  bus: Bus.Interface
 +  publish?: Bus.Interface["publish"]
@@ -6556,7 +6909,7 @@ index 0000000000000000000000000000000000000000..e2e781b31bfe231522168d68ab8d0373
 +  service: typeof Permission.Service
 +  layer: Layer.Layer<Permission.Service, never, Services>
 +  deps: readonly [
-+    typeof Bus.node, typeof Config.node, typeof Environment.node, typeof Location.node, typeof Machines.node, typeof Agent.node,
++    typeof Bus.node, typeof Config.node, typeof Environment.node, typeof Flag.node, typeof Location.node, typeof Machines.node, typeof Agent.node,
 +    typeof SessionStore.node, typeof PermissionSaved.node, typeof PluginHooks.node,
 +  ]
 +}) {
@@ -6565,6 +6918,7 @@ index 0000000000000000000000000000000000000000..e2e781b31bfe231522168d68ab8d0373
 +    const saved = yield* PermissionSaved.Service
 +    const location = yield* Location.Service
 +    const binding: Binding = {
++      directory: location.directory,
 +      db,
 +      bus: yield* Bus.Service,
 +      saveProject: rule => saved.add({ ...rule, projectID: location.project.id }),
@@ -6598,10 +6952,10 @@ index 0000000000000000000000000000000000000000..e2e781b31bfe231522168d68ab8d0373
 +}
 diff --git a/packages/core/src/personalize/permission-policy.ts b/packages/core/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0eda38438b1
+index 0000000000000000000000000000000000000000..8c7735af50f4faef92d2ef7dd52058573c83da84
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-policy.ts
-@@ -0,0 +1,621 @@
+@@ -0,0 +1,638 @@
 +import { createHash } from "node:crypto"
 +import path from "node:path"
 +import { eq } from "drizzle-orm"
@@ -6611,6 +6965,7 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +import type { Reply as PolicyReply, InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
 +import { executablePolicyError, executableScopeError, parsePolicy, readFacts, unknownExecutable, unknownExecutableScope, unknownInvocations, unknownPolicyDirectory, unknownRuleError, unknownShell, unknownZipRead, type Facts, type UnknownScope } from "@opencode/schema/personalize/permission-policy"
 +import { wholeCommandPattern } from "./whole-command.js"
++import { protectedShell } from "./protected-shell.js"
 +import { SessionEvent } from "@opencode/schema/session-event"
 +import type { Bus } from "../bus.js"
 +import type { Database } from "../database/database.js"
@@ -6641,6 +6996,9 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +
 +export interface Pending {
 +  readonly request: Request
++  /** Keep the original path resolution private and stable across rechecks. */
++  readonly aliases?: PermissionPolicy.EvaluateOptions["aliases"]
++  readonly originalSave?: readonly string[]
 +  /** Must be the original agent retained when the request was registered. */
 +  readonly agent?: Input["agent"]
 +}
@@ -6672,7 +7030,9 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +
 +export interface Dependencies {
 +  readonly options?: PermissionPolicy.EvaluateOptions
-+  readonly managed: (input: Input) => Effect.Effect<{ readonly tool?: { readonly effect: string; readonly message?: string }; readonly saveDenied: boolean }>
++  readonly ordinary: (input: Input, aliases: Pending["aliases"]) =>
++    Effect.Effect<Decision & { readonly save?: Input["save"]; readonly required?: boolean }, Missing>
++  readonly managed: (input: Input, options?: PermissionPolicy.EvaluateOptions) => Effect.Effect<{ readonly tool?: { readonly effect: string; readonly message?: string }; readonly saveDenied: boolean }>
 +  readonly bus: Pick<Bus.Interface, "publishChecked">
 +  readonly sessions: Pick<SessionStore.Interface, "get">
 +  readonly db: Database.Interface["db"]
@@ -6818,6 +7178,7 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +    process.env.OPENCODE_CONFIG, process.env.OPENCODE_CONFIG_DIR,
 +    process.env.OPENCODE_SERVICE_FILE || path.join(Global.Path.state, "service.json"),
 +  ].filter((p): p is string => !!p).map((p) => path.resolve(p))
++  const privateShell = protectedShell(privatePaths)
 +
 +  const family = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
 +    let id = sessionID
@@ -6904,13 +7265,13 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +  })
 +
 +  const evaluateOwned = Effect.fnUntraced(function* (
-+    blockSave: boolean, input: Input, consume = false, sourceIsRow = false, selected: readonly SessionGrant.Grant[] = [],
++    blockSave: boolean, input: Input, evaluation: Dependencies["options"], consume = false, sourceIsRow = false, selected: readonly SessionGrant.Grant[] = [],
 +    prospective?: readonly SessionGrant.Grant[],
 +    entitlements: typeof onceListings = onceListings,
 +    project?: Rules,
 +  ) {
 +    const base = yield* deps.configured(input)
-+    if (PermissionPolicy.evaluateAll(base, input.action, input.resources, deps.options) === "deny")
++    if (PermissionPolicy.evaluateAll(base, input.action, input.resources, evaluation) === "deny")
 +      return { effect: "deny", policy: base } satisfies Decision
 +    const stored = yield* sessionGrants(input.sessionID)
 +    const grants = stored && (prospective ?? stored)
@@ -6938,7 +7299,7 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +      if (checkCommands && !commands.length)
 +        for (const invocation of unknownInvocations(input) ?? []) commands.push(invocation.command)
 +      if (commands.length) {
-+        if (PermissionPolicy.evaluateAll(base, "shell", commands, deps.options) === "deny")
++        if (PermissionPolicy.evaluateAll(base, "shell", commands, evaluation) === "deny")
 +          return { effect: "deny", policy: base } satisfies Decision
 +        // Matching a segment can restrict a chain; a single segment's exact/SE
 +        // approval must never authorize the other commands in the chain.
@@ -6983,8 +7344,8 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +      ? yield* deps.savedPolicy() : PermissionPolicy.empty
 +    const saved = project?.length && !blockSave ? PermissionPolicy.override(storedPolicy, project) : storedPolicy
 +    const effective = decision === undefined ? PermissionPolicy.fallback(base, saved) : base
-+    const effect: EffectValue = decision === "uncovered" ? (entitlement || projectApproved(saved, input, deps.options) ? "allow" : "ask")
-+      : decision ?? PermissionPolicy.evaluateAll(effective, input.action, input.resources, deps.options)
++    const effect: EffectValue = decision === "uncovered" ? (entitlement || projectApproved(saved, input, evaluation) ? "allow" : "ask")
++      : decision ?? PermissionPolicy.evaluateAll(effective, input.action, input.resources, evaluation)
 +    const event = yield* deps.evaluateEvent(input, effect, sourceIsRow)
 +    const unattended = yield* deps.unattended()
 +    if (decision !== undefined && effect === "ask") {
@@ -7004,47 +7365,57 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +    const settled = effect === "ask"
 +      ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
 +    if ((effect === "ask" || input.resources.length > 0) &&
-+      PermissionPolicy.evaluateAll(settled, input.action, input.resources, deps.options) === "allow")
++      PermissionPolicy.evaluateAll(settled, input.action, input.resources, evaluation) === "allow")
 +      return { effect: "allow", policy: effective } satisfies Decision
 +    return {
 +      effect: "deny", policy: effective, message: `Permission ${input.action} needs approval, and nobody is present to give it`,
 +    } satisfies Decision
 +  })
 +
++  const evaluationFor = (aliases?: Pending["aliases"]) => aliases ? { ...deps.options, aliases } : deps.options
 +  const evaluate = Effect.fnUntraced(function* (input: Input, consume = false, sourceIsRow = false,
-+    selected: readonly SessionGrant.Grant[] = [], prospective?: readonly SessionGrant.Grant[], entitlements = onceListings,
++    selected: readonly SessionGrant.Grant[] = [], aliases?: Pending["aliases"], prospective?: readonly SessionGrant.Grant[], entitlements = onceListings,
 +    project?: Rules) {
-+    const managed = yield* deps.managed(input)
-+    if (managed.tool?.effect === "deny") return { effect: "deny" as const, policy: yield* deps.configured(input), message: managed.tool.message }
++    const evaluation = evaluationFor(aliases)
 +    const facts = readFacts(input)
-+    const paths = facts?.operations.includes("read") ? facts.paths : !facts && input.action === "read" ? input.resources : []
-+    const privateRead = input.action !== "external_directory" && !facts?.machine && paths.some(file =>
++    // Direct shell writes arrive here as CRUD edits, with the resolved target.
++    const paths = facts?.paths ?? (input.action === "read" || input.action === "edit"
++      ? input.resources.flatMap((file) => [file, ...(aliases?.(file) ?? [])]) : [])
++    const privateAccess = input.action !== "external_directory" && !facts?.machine && paths.some(file =>
 +      privatePaths.some(root => SessionGrant.contains(root, file) ||
 +        (input.metadata?.filesystemReadScope === "recursive" && SessionGrant.contains(file, root))))
-+    // Literal shell references only. This is not a sandbox for arbitrary scripts.
-+    const command = input.action === "shell" && !input.metadata?.unknownMachine
-+      ? String(input.metadata?.unknownCommand ?? input.resources.join(" ")).replaceAll("\\", "/").toLowerCase() : ""
-+    const privateShell = command !== "" && (
-+      privatePaths.some((p) => command.includes(p.replaceAll("\\", "/").toLowerCase())) ||
-+      /\bopencode_(?:config(?:_dir)?|service_file)\b|\.config\/opencode\b|\bopencode\/(?:auth|service|models)\.json\b/.test(command)
-+    )
-+    const required = managed.tool?.effect === "ask" || input.metadata?.required === true || privateRead || privateShell
-+    const result = yield* evaluateOwned(managed.saveDenied, input, consume && !required, sourceIsRow, selected, prospective, entitlements, project)
++    const protectedRequest = input.metadata?.required === true || privateAccess ||
++      (input.action === "shell" && privateShell(input.resources, input.metadata))
++    // Let upstream own ordinary decisions, including managed policy, hooks and
++    // unattended rules. Never remap an already-projected nested tool row or
++    // bypass invalid session grants, unknown effects or private-path checks.
++    if (!facts && !protectedRequest && input.metadata?.filesystemEffects !== "unknown" &&
++        !(sourceIsRow && input.source) && (yield* sessionGrants(input.sessionID))) {
++      return yield* deps.ordinary(input, aliases)
++    }
++    const managed = yield* deps.managed(input, evaluation)
++    if (managed.tool?.effect === "deny") return { effect: "deny" as const, policy: yield* deps.configured(input), message: managed.tool.message }
++    const required = managed.tool?.effect === "ask" || protectedRequest
++    const result = yield* evaluateOwned(managed.saveDenied, input, evaluation, consume && !required, sourceIsRow, selected, prospective, entitlements, project)
 +    if (result.effect === "deny") return result
 +    // A managed no-save rule suppresses replay of owned grants, too. Ordinary
 +    // configured allows remain usable; a protected grant needs a fresh reply.
 +    if (required || (managed.saveDenied && (facts || unknownShell(input)))) {
 +      if ((yield* deps.unattended()) !== undefined) return { ...result, effect: "deny" as const, message: `Permission ${input.action} needs approval, and nobody is present to give it` }
-+      return { ...result, effect: "ask" as const, required: true, save: undefined }
++      const warning = input.metadata?.driveScanWarning
++      return { ...result, effect: "ask" as const, required: true, save: undefined,
++        message: typeof warning === "string" ? [warning, result.message].filter(Boolean).join("\n") : result.message }
 +    }
 +    return { ...result, save: managed.saveDenied ? undefined : input.save }
 +  })
 +
-+  const planReply = Effect.fnUntraced(function* (request: Request, reply: Reply) {
++  const planReply = Effect.fnUntraced(function* (request: Request, reply: Reply, aliases?: Pending["aliases"]) {
 +    // Denial must still work if the session or its policy disappeared while
 +    // the prompt was open; stock owns ordinary message-batch rejection.
 +    if (reply === "reject") return { type: "delegate" } satisfies ReplyPlan
-+    const managed = yield* deps.managed(request)
++    if (request.metadata?.driveScanWarning && reply !== "once")
++      return yield* deps.invalidPolicy("Drive scans require a one-time decision.")
++    const managed = yield* deps.managed(request, evaluationFor(aliases))
 +    if ((request.metadata?.required || managed.tool?.effect === "ask" || managed.saveDenied) && reply !== "once" && reply !== "always")
 +      return yield* deps.invalidPolicy("Managed permission policy requires a one-time decision.")
 +    const grants = yield* sessionGrants(request.sessionID)
@@ -7107,7 +7478,7 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +      if (!existing) return yield* deps.missingRequest(id)
 +      const plan = pair && typeof value === "string"
 +        ? { type: "filesystem" as const, additions: [] as SessionGrant.Grant[] }
-+        : yield* planReply(existing.request, value)
++        : yield* planReply({ ...existing.request, save: existing.originalSave ?? existing.request.save }, value, existing.aliases)
 +      if (pair) {
 +        if (plan.type !== "filesystem") return yield* deps.invalidPolicy("Invalid patch file decision.")
 +        yield* pair.validate
@@ -7166,8 +7537,8 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +        // Both are rechecked by pair.validate before the transaction.
 +        if (pair && (item.request.id === pair.outside.request.id || (file && typeof value === "string")))
 +          return Effect.succeed("allow" as const)
-+        return evaluate({ ...item.request, agent: item.agent }, true, true, file ? selected : [],
-+          grants, listings, pair?.rules).pipe(Effect.map(result => result.effect))
++        return evaluate({ ...item.request, agent: item.agent, save: item.originalSave ?? item.request.save }, true, true, file ? selected : [],
++          item.aliases, grants, listings, pair?.rules).pipe(Effect.map(result => result.effect))
 +      }
 +      const result = yield* decisionFor(existing, prospective, previewListings)
 +      // Even a partial policy must retain a claim on its originating request:
@@ -7225,16 +7596,18 @@ index 0000000000000000000000000000000000000000..bbbc19413296b14efe91161df4b9c0ed
 +}
 diff --git a/packages/core/src/personalize/permission-runtime.ts b/packages/core/src/personalize/permission-runtime.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de18e460e53
+index 0000000000000000000000000000000000000000..9c77a148e8f0dff7b70c3a4d6344d86bda470ae7
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-runtime.ts
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,522 @@
 +import { Deferred, Effect, Semaphore } from "effect"
 +import { readFacts, withFacts, type Facts } from "@opencode/schema/personalize/permission-policy"
-+import type { Reply as PolicyReply, InvalidPolicyError, PatchDecision } from "@opencode/schema/personalize/permission-contract"
-+import type { Permission as SchemaPermission } from "@opencode/schema/permission"
-+import type { SessionErrors } from "../session/error.js"
-+import type { Permission as CorePermission } from "../permission.js"
++import { InvalidPolicyError, type Reply as PolicyReply, type PatchDecision } from "@opencode/schema/personalize/permission-contract"
++import { Permission as SchemaPermission } from "@opencode/schema/permission"
++import type { Config } from "../config.js"
++import { ManagedPolicy } from "../managed-policy.js"
++import { SessionErrors } from "../session/error.js"
++import { Permission as CorePermission } from "../permission.js"
 +import type { SessionStore } from "../session/store.js"
 +import type { PluginHooks } from "../plugin/hooks.js"
 +import type { PermissionPolicy } from "../permission/policy.js"
@@ -7242,8 +7615,8 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +import { makePermissionPolicy, type Dependencies, type Pending } from "./permission-policy"
 +import { CurrentPermission, PatchApproval, ProjectApprovalAction } from "./permission-hook"
 +import { PermissionBinding } from "./permission-node.js"
++import { driveScanWarning } from "./drive-scan.js"
 +export { permissionNode } from "./permission-node.js"
-+export { InvalidPolicyError } from "@opencode/schema/personalize/permission-contract"
 +
 +type Input = CorePermission.AssertInput & Partial<Facts>
 +type Request = SchemaPermission.Request
@@ -7253,6 +7626,8 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +type PendingEntry = {
 +  readonly request: Request
 +  readonly agent?: Input["agent"]
++  readonly aliases?: PermissionPolicy.EvaluateOptions["aliases"]
++  readonly save?: readonly string[]
 +  readonly patchApproval?: { requestID?: Request["id"] }
 +  readonly deferred: Deferred.Deferred<void, Stop>
 +}
@@ -7270,7 +7645,10 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +  readonly savedPolicy: () => Effect.Effect<PermissionPolicy.Policy>
 +  readonly row: (source: Input["source"]) => Input["source"]
 +  readonly managed: Dependencies["managed"]
++  readonly ordinary: Dependencies["ordinary"]
 +  readonly options: Dependencies["options"]
++  readonly resolveAliases: (input: Input, options?: CorePermission.AssertOptions) =>
++    Effect.Effect<PermissionPolicy.EvaluateOptions["aliases"]>
 +  readonly duplicate: (id: Request["id"]) => CorePermission.AlreadyExistsError
 +  readonly sessions: SessionStore.Interface
 +  readonly hooks: PluginHooks.Interface
@@ -7284,10 +7662,30 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +  readonly cancelled: () => CorePermission.CancelledError
 +}
 +
-+/** Fields must survive stock request() by travelling inside metadata. */
-+function encoded(input: Input): Input {
-+  const facts = readFacts(input)
-+  return facts ? withFacts(input, facts) : input
++// Only pass layer-local values across the upstream seam. Read the live
++// permission exports at layer construction, never during module initialization.
++export function bindPermissionRuntime(input: Pick<ConnectOptions,
++  "pending" | "configured" | "savedPolicy" | "row" | "sessions" | "hooks" | "options" | "resolveAliases" | "ordinary"
++> & { config: Pick<Config.Interface, "entries"> }) {
++  return createPermissionRuntime({
++    ...input,
++    managed: (request, evaluation) => Effect.map(input.config.entries(), (entries) => {
++      const statements = ManagedPolicy.statements(entries)
++      return {
++        tool: ManagedPolicy.toolPolicy(statements, request, evaluation),
++        saveDenied: ManagedPolicy.saveDenied(statements, request, evaluation),
++      }
++    }),
++    duplicate: (requestID) => new CorePermission.AlreadyExistsError({ requestID }),
++    unattended: CorePermission.Unattended,
++    events: SchemaPermission.Event,
++    makeID: () => CorePermission.ID.create(),
++    missingSession: (sessionID) => new SessionErrors.NotFoundError({ sessionID }),
++    missingRequest: (requestID) => new CorePermission.NotFoundError({ requestID }),
++    invalidPolicy: (message) => new InvalidPolicyError({ message }),
++    declined: () => new CorePermission.DeclinedError(),
++    cancelled: () => new CorePermission.CancelledError(),
++  })
 +}
 +
 +function decoded<T extends Input | Request>(input: T): T {
@@ -7302,7 +7700,15 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +export const createPermissionRuntime = Effect.fn("Personalize.createPermissionRuntime")(function* (options: ConnectOptions) {
 +  const binding = yield* PermissionBinding
 +  if (!binding) return yield* Effect.die(new Error("Permission runtime requires its location-node factory"))
-+  const { db, bus } = binding
++  const { db, bus, directory } = binding
++  // Bind the source to this Location, never to the shell's chosen workdir.
++  // Carry the decision through stock request(), publication and rechecks.
++  const encoded = (input: Input): Input => {
++    const facts = readFacts(input)
++    const value = facts ? withFacts(input, facts) : input
++    const warning = driveScanWarning(directory, input, facts)
++    return warning ? { ...value, metadata: { ...value.metadata, required: true, driveScanWarning: warning } } : value
++  }
 +  const lock = Semaphore.makeUnsafe(1)
 +  let owner: number | undefined
 +  const exclusive = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -7322,7 +7728,7 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +  const cancelled = new Set<Request["id"]>()
 +
 +  const policy = makePermissionPolicy({
-+    options: options.options, managed: options.managed,
++    options: options.options, managed: options.managed, ordinary: options.ordinary,
 +    bus,
 +    sessions: options.sessions,
 +    db,
@@ -7343,12 +7749,15 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +    }),
 +  })
 +
-+  const evaluate = (input: Input) => exclusive(Effect.gen(function* () {
-+    // A borrowed location may finish allowed work. Stock create() cancels
-+    // anything that would need a new prompt; deny rules must still run.
-+    const invocation = yield* CurrentPermission
-+    return yield* policy.evaluate(decoded(input), invocation?.consume ?? true, invocation === undefined)
-+  }))
++  const evaluate = (input: Input, assertion?: CorePermission.AssertOptions, resolved?: PendingEntry["aliases"]) =>
++    exclusive(Effect.gen(function* () {
++      // Resolve with the stock location machinery once, before a prompt can
++      // outlive its working directory. Never publish a resolver on the wire.
++      const invocation = yield* CurrentPermission
++      const aliases = resolved ?? (yield* options.resolveAliases(input, assertion?.aliases ? snapshot(assertion) : assertion))
++      const result = yield* policy.evaluate(decoded(input), invocation?.consume ?? true, invocation === undefined, [], aliases)
++      return { ...result, aliases }
++    }))
 +  yield* Effect.addFinalizer(() => Effect.sync(() => {
 +    originalInputs.clear()
 +    lineage.clear()
@@ -7361,13 +7770,16 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +  const pendingValue = (entry: PendingEntry): Pending => {
 +    const result: Pending = {
 +      request: decoded(entry.request),
++      aliases: entry.aliases,
++      originalSave: entry.save,
 +      agent: entry.agent ?? originalInputs.get(entry.request.id)?.agent,
 +    }
 +    identities.set(result, entry)
 +    return result
 +  }
 +  const reevaluate = (entry: Pending, consume: boolean, selected?: readonly SessionGrant.Grant[]) =>
-+    policy.evaluate({ ...entry.request, agent: entry.agent }, consume, true, selected)
++    policy.evaluate({ ...entry.request, agent: entry.agent, save: entry.originalSave ?? entry.request.save },
++      consume, true, selected, entry.aliases)
 +
 +  const settle = (item: Pending, effect: "allow" | "deny", _reply: Reply) =>
 +    Effect.gen(function* () {
@@ -7520,7 +7932,7 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +      if (!entry || reservedAsks.has(request.id))
 +        return yield* Effect.die(new Error("Permission ask has no unique pending entry"))
 +      const patchApproval = yield* PatchApproval
-+      const item = { ...entry, request: snapshot(entry.request), patchApproval }
++      const item = { ...entry, request: snapshot(entry.request), save: snapshot(entry.save), patchApproval }
 +      options.pending.set(request.id, item)
 +      if (patchApproval) {
 +        patchApproval.requestID = request.id
@@ -7551,24 +7963,24 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +  const invoke = <A, E, R>(effect: Effect.Effect<A, E, R>, input: Input, consume: boolean) =>
 +    effect.pipe(Effect.provideService(CurrentPermission, { input: decoded(input), consume }))
 +
-+  const ask: typeof original.ask = (input) => Effect.suspend(() => {
++  const ask: typeof original.ask = (input, assertion) => Effect.suspend(() => {
 +    const value = encoded({ ...input, id: input.id ?? options.makeID() })
 +    if (originalInputs.has(value.id!) || options.pending.has(value.id!) || reservedAsks.has(value.id!))
 +      return Effect.fail(options.duplicate(value.id!))
 +    originalInputs.set(value.id!, value)
-+    return invoke(original.ask(value), value, true).pipe(
++    return invoke(original.ask(value, assertion), value, true).pipe(
 +      Effect.tap((result) => Effect.sync(() => {
 +        if (result.effect !== "ask") originalInputs.delete(value.id!)
 +      })),
 +      Effect.onError(() => Effect.sync(() => { originalInputs.delete(value.id!) })),
 +    )
 +  })
-+  const assert: typeof original.assert = (input) => Effect.suspend(() => {
++  const assert: typeof original.assert = (input, assertion) => Effect.suspend(() => {
 +    const value = encoded({ ...input, id: input.id ?? options.makeID() })
 +    if (originalInputs.has(value.id!) || options.pending.has(value.id!) || reservedAsks.has(value.id!))
 +      return Effect.die(new Error(`Duplicate pending permission ID: ${value.id}`))
 +    originalInputs.set(value.id!, value)
-+    return Effect.flatMap(PatchApproval, (patchScope) => invoke(original.assert(value), value, true).pipe(
++    return Effect.flatMap(PatchApproval, (patchScope) => invoke(original.assert(value, assertion), value, true).pipe(
 +      Effect.ensuring(Effect.sync(() => {
 +        if (claiming.has(value.id!)) cancelled.add(value.id!)
 +        reservedAsks.delete(value.id!)
@@ -7589,10 +8001,10 @@ index 0000000000000000000000000000000000000000..ce00aa77f377914d8b3c9e86f6b56de1
 +      }).pipe(Effect.asVoid, Effect.catchCause(() => Effect.void)) : Effect.void),
 +    ))
 +  })
-+  const assertNotDenied: typeof original.assertNotDenied = (input) =>
-+    invoke(original.assertNotDenied(encoded(input)), input, false)
-+  const allows: typeof original.allows = (input) =>
-+    invoke(original.allows(encoded(input)), input, false)
++  const assertNotDenied: typeof original.assertNotDenied = (input, assertion) =>
++    invoke(original.assertNotDenied(encoded(input), assertion), input, false)
++  const allows: typeof original.allows = (input, assertion) =>
++    invoke(original.allows(encoded(input), assertion), input, false)
 +  const get: typeof original.get = (id) => Effect.sync(() =>
 +    snapshot((options.pending.get(id) ?? reservedAsks.get(id))?.request))
 +  const visibleRequests = (sessionID?: Request["sessionID"]) =>
@@ -7938,10 +8350,10 @@ index 0000000000000000000000000000000000000000..d46b2b02dd42614d7a7c6a920c332fc1
 +})
 diff --git a/packages/core/test/permission/personalize.integration.test.ts b/packages/core/test/permission/personalize.integration.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f8b4be6410edb94459e96efd428185c0f843177
+index 0000000000000000000000000000000000000000..330287774707e658beefdbc9e6debaf2e7293066
 --- /dev/null
 +++ b/packages/core/test/permission/personalize.integration.test.ts
-@@ -0,0 +1,1589 @@
+@@ -0,0 +1,1632 @@
 +import { expect, test } from "bun:test"
 +import { existsSync } from "node:fs"
 +import path from "node:path"
@@ -8567,8 +8979,10 @@ index 0000000000000000000000000000000000000000..0f8b4be6410edb94459e96efd428185c
 +it.effect("Whole=SEA remembers the entire bulk move loop, never a standalone command inside it", () =>
 +  Effect.gen(function* () {
 +    yield* setup()
-+    const script = "$r='D:/work'; foreach($d in @(Get-ChildItem -LiteralPath $r)) { Move-Item -LiteralPath $d.FullName -Destination 'archived' }"
-+    const shell = (command: string, cwd = "D:/work") => ({
++    // Keep the replayable loop on the fixture's own volume. A changed
++    // argument must not turn that Whole grant into a cross-drive scan.
++    const script = "foreach($d in @(Get-ChildItem -LiteralPath '/project')) { Move-Item -LiteralPath $d.FullName -Destination 'archived' }"
++    const shell = (command: string, cwd = "/project") => ({
 +      action: "shell", resources: [command], metadata: {
 +        filesystemEffects: "unknown", unknownCommand: command, unknownCwd: cwd, unknownShell: "powershell.exe",
 +      },
@@ -8578,9 +8992,22 @@ index 0000000000000000000000000000000000000000..0f8b4be6410edb94459e96efd428185c
 +    yield* Fiber.join(first.fiber)
 +    const ask = (command: string, cwd?: string) => first.service.ask(assertion(shell(command, cwd)))
 +    expect((yield* ask(script.replace("'archived'", "'other'"))).effect).toBe("allow")
++    for (const scan of [
++      shell(script.replace("/project", "X:/work")),
++      shell("$r='D:/work'; foreach($d in @(Get-ChildItem -LiteralPath $r)) { Move-Item -LiteralPath $d.FullName -Destination 'archived' }", "D:/work"),
++    ]) {
++      const blocked = yield* waitForRequest(scan)
++      expect(blocked.request.metadata?.required).toBe(true)
++      expect(blocked.request.message).toContain("Cross-drive scan")
++      expect(Exit.isFailure(yield* Effect.exit(blocked.service.reply({
++        requestID: blocked.request.id, reply: { scope: "session", policy: "Whole=SEA" },
++      })))).toBe(true)
++      yield* blocked.service.reply({ requestID: blocked.request.id, reply: "once" })
++      yield* Fiber.join(blocked.fiber)
++    }
 +    for (const changed of ["Move-Item first second", script.replace("Move-Item", "Copy-Item"), script + "; Get-Date"])
 +      expect((yield* ask(changed)).effect).toBe("ask")
-+    expect((yield* ask(script, "D:/elsewhere")).effect).toBe("ask")
++    expect((yield* ask(script, "/elsewhere")).effect).toBe("ask")
 +    yield* setRules([{ action: "shell", resource: "Move-Item *", effect: "deny" }])
 +    expect((yield* ask(script)).effect).toBe("deny")
 +  }),
@@ -8606,6 +9033,34 @@ index 0000000000000000000000000000000000000000..0f8b4be6410edb94459e96efd428185c
 +    expect((yield* ask(chain)).effect).toBe("deny")
 +  }),
 +)
++
++if (process.platform === "linux" && existsSync("/proc/self/mountinfo")) {
++  it.effect("Linux mount scans require a fresh decision even with a saved executable grant", () =>
++    Effect.gen(function* () {
++      yield* setup()
++      // Permission requests only. No command is executed and no target is opened.
++      const shell = (command: string) => ({
++        action: "shell", resources: [command], metadata: {
++          filesystemEffects: "unknown", unknownCommand: command, unknownCwd: "/project", unknownShell: "pwsh",
++        },
++      })
++      const first = yield* waitForRequest(shell("rg --files src"))
++      yield* first.service.reply({ requestID: first.request.id, reply: { scope: "session", policy: "Unknown=SEA" } })
++      yield* Fiber.join(first.fiber)
++      expect(yield* first.service.allows(assertion(shell("rg --files docs")))).toBe(true)
++      const scan = shell("rg --files /proc/self")
++      expect(yield* first.service.allows(assertion(scan))).toBe(false)
++      const blocked = yield* waitForRequest(scan)
++      expect(blocked.request.metadata?.required).toBe(true)
++      expect(blocked.request.message).toContain("Cross-drive scan: /project -> /proc")
++      expect(blocked.request.save).toBeUndefined()
++      yield* blocked.service.reply({ requestID: blocked.request.id, reply: "once" })
++      yield* Fiber.join(blocked.fiber)
++      expect(yield* first.service.allows(assertion(scan))).toBe(false)
++      expect((yield* first.service.ask(assertion(scan)).pipe(Effect.provideService(Permission.Unattended, []))).effect).toBe("deny")
++    }),
++  )
++}
 +
 +it.effect("search adds read facts without replacing upstream fields or bypassing the boundary", () =>
 +  Effect.gen(function* () {
@@ -9533,17 +9988,26 @@ index 0000000000000000000000000000000000000000..0f8b4be6410edb94459e96efd428185c
 +)
 diff --git a/packages/core/test/permission/service-fixture.mjs b/packages/core/test/permission/service-fixture.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d797b4b9a24b624209a8e7635773a5a54f75a68c
+index 0000000000000000000000000000000000000000..2ca6851bd048fcdef2cd78f16382b7d8a71575b5
 --- /dev/null
 +++ b/packages/core/test/permission/service-fixture.mjs
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,234 @@
 +import assert from "node:assert/strict"
++import path from "node:path"
 +import { Context, Effect, Schema, Semaphore, Stream } from "effect"
 +
 +const service = (name) => Context.Service(`permission-node-test/${name}`)
 +export const Config = { Service: service("Config"), node: {} }
 +export const ConfigIntegration = { Document: class {} }
-+export const Environment = { Service: service("Environment"), node: {}, localID: "local" }
++export const Flag = { Service: service("Flag"), node: {} }
++export const Environment = {
++  Service: service("Environment"), node: {}, localID: "local", ID: Schema.String,
++  workingDirectoryResolver: Effect.gen(function* () {
++    const environment = yield* Environment.Service
++    const location = yield* Location.Service
++    return Effect.succeed({ absolute: location.directory, environment })
++  }),
++}
 +export const Machines = { Service: service("Machines"), node: {} }
 +export const Agent = { Service: service("Agent"), node: {}, ID: Schema.String }
 +export const Bus = { Service: service("Bus"), node: {} }
@@ -9601,6 +10065,7 @@ index 0000000000000000000000000000000000000000..d797b4b9a24b624209a8e7635773a5a5
 +  const durable = []
 +  const trace = []
 +  const agentRules = []
++  const policies = []
 +  const saved = []
 +  const events = []
 +  const databaseLock = Semaphore.makeUnsafe(1)
@@ -9720,7 +10185,7 @@ index 0000000000000000000000000000000000000000..d797b4b9a24b624209a8e7635773a5a5
 +    yield* delivered(event, payload)
 +  })
 +  return {
-+    records, saved, events, agentRules, durable, sequences, trace,
++    records, saved, events, agentRules, policies, durable, sequences, trace,
 +    add(id, parentID) { records.set(id, { id, parentID, permissions: [] }) },
 +    publish(callback) { onPublish = callback },
 +    afterSnapshot(callback) { afterSnapshot = callback },
@@ -9731,7 +10196,9 @@ index 0000000000000000000000000000000000000000..d797b4b9a24b624209a8e7635773a5a5
 +      for (const event of log) project(event.type, event.data)
 +    },
 +    services: [
-+      [Config.Service, { entries: () => Effect.succeed([]) }],
++      [Config.Service, { entries: () => Effect.succeed([{ type: "document", info: { policies } }]) }],
++      [Environment.Service, { id: "local", local: true, path: path.win32 }],
++      [Flag.Service, { enabled: () => Effect.succeed(false) }],
 +      [Agent.Service, { resolve: () => Effect.sync(() => ({ permissions: [...agentRules] })) }],
 +      [Bus.Service, {
 +        subscribe: () => Stream.empty,
@@ -9787,11 +10254,12 @@ index 0000000000000000000000000000000000000000..dabb1078c40ac38390146b6943434154
 +}
 diff --git a/packages/core/test/personalize-plugin-registration.test.ts b/packages/core/test/personalize-plugin-registration.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..2f40525ac799f599fdb97415c897055ad2a87512
+index 0000000000000000000000000000000000000000..a901f252a3aba95675f44c3a00fe96fc809650c4
 --- /dev/null
 +++ b/packages/core/test/personalize-plugin-registration.test.ts
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,125 @@
 +import { expect, test } from "bun:test"
++import path from "node:path"
 +import { Effect } from "effect"
 +import { LayerNode } from "@opencode/util/effect/layer-node"
 +import { Plugin } from "../src/plugin"
@@ -9804,12 +10272,47 @@ index 0000000000000000000000000000000000000000..2f40525ac799f599fdb97415c897055a
 +import { Provider } from "../src/provider"
 +import { Message, SystemPart } from "@opencode/ai/effect"
 +import { PersonalizeSkill } from "../src/personalize/skill"
++import * as markdown from "../src/config/markdown"
++import { decorate as decorateMarkdown } from "../src/personalize/markdown"
 +import { registerAfter } from "../src/personalize/plugin-registration"
 +import { testEffect } from "./lib/effect"
 +import { PluginTestLayer } from "./plugin/fixture"
 +
 +const entry = (id: string) => ({
 +  id, revision: "internal", source: { type: "builtin" as const }, effect: () => Effect.void,
++})
++
++test("source preload decorates real TS and TSX without intercepting unrelated modules", () => {
++  // Use a fresh process: the parent has already loaded stock modules. The
++  // TUI's own bunfig installs Solid first, so ordering bugs are observable.
++  const result = Bun.spawnSync({
++    cwd: path.resolve(import.meta.dir, "../../tui"),
++    cmd: [process.execPath, "--preload", "../../.personalize/preload.ts", "-e", String.raw`
++      import assert from "node:assert/strict"
++      import * as md from "../core/src/config/markdown.ts"
++      import * as stock from "../core/src/config/markdown.ts?personalize-original"
++      import { DialogSelect } from "./src/ui/dialog-select.tsx"
++      import { DialogSelect as original } from "./src/ui/dialog-select.tsx?personalize-original"
++      assert.notEqual(md.parse, stock.parse)
++      assert.equal(md.ConfigMarkdown.parse, md.parse)
++      assert.equal(md.sources, stock.sources)
++      assert.equal(md.parseOption("---\ndescription: Explain\nanother line\n---\nbody")?.data.description, "Explain\nanother line")
++      assert.notEqual(DialogSelect, original)
++    `],
++    timeout: 20_000,
++  })
++  expect(result.exitCode, result.stderr.toString()).toBe(0)
++}, 25_000)
++
++test("skill frontmatter preserves stock YAML and only repairs loose text after a parse failure", () => {
++  const { parse, parseOption } = decorateMarkdown(markdown)
++  const valid = "---\ntools: { read: true, edit: false }\ndescription: |-\n  Key: text\n---\nbody"
++  expect(parse(valid).data).toEqual(markdown.parse(valid).data)
++  const loose = "---\ndescription: Explain\nanother line\ntools: { read: true, edit: false }\n---\nbody"
++  expect(parseOption(loose)?.data).toEqual({ description: "Explain\nanother line", tools: { read: true, edit: false } })
++  const invalid = "---\nmodel: { providerID: example\n---\nbody"
++  expect(() => parse(invalid)).toThrow()
++  expect(parseOption(invalid)).toBeUndefined()
 +})
 +
 +test("builtin registration preserves stock entries, order, post configuration and input arrays", () => {
@@ -10248,7 +10751,7 @@ index 0000000000000000000000000000000000000000..afec6fe554f44c15a8a91984aa664a5f
 +}
 diff --git a/packages/schema/src/personalize/permission-policy.ts b/packages/schema/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5b2ae6c65975e9f587581bec99ad98a02f54d27d
+index 0000000000000000000000000000000000000000..11dd96995f0420e178ac0f480a3d1c2b140362f9
 --- /dev/null
 +++ b/packages/schema/src/personalize/permission-policy.ts
 @@ -0,0 +1,292 @@
@@ -10458,9 +10961,9 @@ index 0000000000000000000000000000000000000000..5b2ae6c65975e9f587581bec99ad98a0
 +} as const
 +
 +export function choices(request: RequestLike): readonly Choice[] {
++  if (request.metadata?.required) return ["once", "reject"]
 +  if (typeof request.metadata?.patchPair === "string" && request.action === "external_directory")
-+    return ["once", ...(request.save?.length && !request.metadata?.required ? ["always" as const] : []), "reject"]
-+  if (typeof request.metadata?.patchPair === "string" && request.metadata?.required) return ["once", "reject"]
++    return ["once", ...(request.save?.length ? ["always" as const] : []), "reject"]
 +  if (unknownShell(request)) return ["once", "policy", "reject"]
 +  const facts = readFacts(request)
 +  const policy = facts !== undefined && (!!facts.directories?.length || request.action === "external_directory")
@@ -10837,10 +11340,10 @@ index 0000000000000000000000000000000000000000..ef14c0df3bff4287bfa8a219fdf5520a
 +)
 diff --git a/packages/tui/src/personalize/mini-permission-controls.tsx b/packages/tui/src/personalize/mini-permission-controls.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..acc1d17edf678f9ab979fcb7f5d5057d943beeb3
+index 0000000000000000000000000000000000000000..2fbb128b52ae274ad00aa538c2d4d4058d1c53e9
 --- /dev/null
 +++ b/packages/tui/src/personalize/mini-permission-controls.tsx
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,219 @@
 +/** @jsxImportSource @opentui/solid */
 +import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 +import { useKeyboard } from "@opentui/solid"
@@ -10972,6 +11475,9 @@ index 0000000000000000000000000000000000000000..acc1d17edf678f9ab979fcb7f5d5057d
 +          <text fg={props.theme.muted}>{stage() === "policy" ? editor().hint : "Tell OpenCode what to do differently"}</text>
 +        </Show>
 +        <Show when={state().error}><text fg={props.theme.permission}>{state().error}</text></Show>
++        <Show when={typeof props.request.metadata?.driveScanWarning === "string"}>
++          <text fg={props.theme.permission}>{String(props.request.metadata?.driveScanWarning)}</text>
++        </Show>
 +        <Show when={stage() === "permission" && unknown()}>
 +          <text fg={props.theme.permission}>{unknownPolicyTitle} · {unknownEffectsWarning}</text>
 +        </Show>
@@ -11138,10 +11644,10 @@ index 0000000000000000000000000000000000000000..0d4c04d71d55e36909c2df62a187c932
 +}
 diff --git a/packages/tui/src/personalize/permission-view.tsx b/packages/tui/src/personalize/permission-view.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..7e8850e50d38a72c6f47a34e96e8b6c1cffca6df
+index 0000000000000000000000000000000000000000..bc28a2f753007a0ff0332d2dad29070f11f9355c
 --- /dev/null
 +++ b/packages/tui/src/personalize/permission-view.tsx
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,163 @@
 +import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 +import type { TextareaRenderable } from "@opentui/core"
 +import type { PermissionRequest } from "@opencode/client"
@@ -11230,6 +11736,9 @@ index 0000000000000000000000000000000000000000..7e8850e50d38a72c6f47a34e96e8b6c1
 +        instance={props.request.id} escapeKey="reject" fullscreen
 +        header={<box flexDirection="column">
 +          {input.header}
++          <Show when={typeof props.request.metadata?.driveScanWarning === "string"}>
++            <text fg={theme.text.feedback.warning.base}>{String(props.request.metadata?.driveScanWarning)}</text>
++          </Show>
 +          <Show when={readFacts(props.request)?.operations.length}>
 +            <text fg={theme.text.muted}>{readFacts(props.request)!.operations.join("/")}</text>
 +          </Show>
@@ -11372,10 +11881,10 @@ index 0000000000000000000000000000000000000000..41ef2c806a00b84bec9048603b654d6b
 +})
 diff --git a/packages/tui/test/personalize-permission-render.test.tsx b/packages/tui/test/personalize-permission-render.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ff28229b4a31cf80896182ca1f48de85044205f
+index 0000000000000000000000000000000000000000..91b587e6b852cf57084d4c912dab1481bc14b4c6
 --- /dev/null
 +++ b/packages/tui/test/personalize-permission-render.test.tsx
-@@ -0,0 +1,484 @@
+@@ -0,0 +1,506 @@
 +/** @jsxImportSource @opentui/solid */
 +import { expect, test } from "bun:test"
 +import { testRender } from "@opentui/solid"
@@ -11544,9 +12053,10 @@ index 0000000000000000000000000000000000000000..3ff28229b4a31cf80896182ca1f48de8
 +        expect(view.sent).toEqual([])
 +        return
 +      }
-+      expect(screen).toContain("Always create in folder")
++      expect(screen).toMatch(mode === "access-remembered" ? /Once\s+Custom\s+Always in folder\s+Deny/ : /Always create in folder/)
 +      view.app.mockInput.pressArrow("right")
 +      await view.frame()
++      if (mode === "access-remembered") view.app.mockInput.pressArrow("right")
 +      expect(view.sent).toEqual([])
 +      await view.enter()
 +      expect(view.sent.map(r => [r.requestID, r.decision])).toEqual([["per_file", mode === "both"
@@ -11619,6 +12129,27 @@ index 0000000000000000000000000000000000000000..3ff28229b4a31cf80896182ca1f48de8
 +}
 +
 +for (const surface of ["full", "mini"] as const) {
++  test(`${surface}: required unknown commands offer only once or deny`, async () => {
++    await using state = await tmpdir()
++    const view = await mount(surface, state.path)
++    try {
++      const shell = request("per_required")
++      const warning = "Cross-drive scan: D:\\work -> X:\\Private Docs\\Accounts (Get-ChildItem, recursive)"
++      view.replace({ ...shell, metadata: { ...shell.metadata, required: true, driveScanWarning: warning } })
++      const frame = await view.frame()
++      expect(frame).toContain(warning)
++      expect(frame).toMatch(/=1\s+=Deny/)
++      expect(frame).not.toContain("Custom")
++      view.app.mockInput.pressArrow("right")
++      await view.enter()
++      await view.app.waitFor(() => view.sent.length === 1)
++      expect(view.sent[0]).toMatchObject({ requestID: shell.id, decision: "reject" })
++    } finally {
++      for (const pending of view.pending) pending.resolve()
++      view.close()
++    }
++  })
++
 +  test(`${surface}: click Custom, leave blanks unchanged, or fill just Whole=`, async () => {
 +    await using state = await tmpdir()
 +    const view = await mount(surface, state.path)
@@ -12826,10 +13357,10 @@ index 0000000000000000000000000000000000000000..a5cdd2a48ace9700c790b0fa0698b685
 +}
 diff --git a/packages/core/test/permission/service.node-suite.mjs b/packages/core/test/permission/service.node-suite.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..05dd6426a829c0e63722770a60a36e61924a75b2
+index 0000000000000000000000000000000000000000..af4f874dce58998b3f94eb051b5984438f3728b5
 --- /dev/null
 +++ b/packages/core/test/permission/service.node-suite.mjs
-@@ -0,0 +1,640 @@
+@@ -0,0 +1,835 @@
 +// Executed by service.node.test.mjs in Node, including during Bun discovery.
 +import { test } from "node:test"
 +import assert from "node:assert/strict"
@@ -12848,7 +13379,7 @@ index 0000000000000000000000000000000000000000..05dd6426a829c0e63722770a60a36e61
 +  ? pathToFileURL(`${process.env.PERSONALIZE_PACKAGES.replace(/[\\/]$/, "")}/`)
 +  : new URL("../../../", import.meta.url)
 +const stubs = new Set([
-+  "config.js", "config/integration.js", "environment/index.js", "machine/machines.js",
++  "config.js", "config/integration.js", "environment/index.js", "flag.js", "machine/machines.js",
 +  "agent.js", "bus.js", "location/index.js", "session/store.js", "session/projector.js", "session/errors.js",
 +  "permission/saved.js", "plugin/hooks.js", "database/database.js", "session/sql.js",
 +  "layer/location-node.js", "project/schema.js", "location.js", "session/error.js", "session/schema.js",
@@ -12975,7 +13506,33 @@ index 0000000000000000000000000000000000000000..05dd6426a829c0e63722770a60a36e61
 +  }), isolated)
 +})
 +
-+test("private Ocode reads and literal shell references require fresh approval", async () => {
++test("relative CRUD asks retain exact aliases across publication and managed save rechecks", async () => {
++  const isolated = fixture(SessionTable, EventSequenceTable)
++  const id = "ses_alias"
++  isolated.add(id)
++  const file = "D:/other/private/file"
++  const request = { ...input(id, "read", [file]), resources: ["file"], save: ["*"] }
++  const aliases = { file: [file] }
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    const asked = yield* service.ask(request, { aliases })
++    assert.equal(asked.effect, "ask")
++    aliases.file[0] = "D:/work/file"
++    const shown = yield* service.get(asked.id)
++    assert.deepEqual(shown.resources, ["file"])
++    assert.deepEqual(shown.save, ["*"])
++    assert.equal("aliases" in shown, false)
++    isolated.policies.push({ action: "experimental.permission.save", resource: `read:${file}`, effect: "deny" })
++    const failure = yield* service.reply({ requestID: asked.id, reply: "session_read" }).pipe(Effect.flip)
++    assert.equal(failure._tag, "Permission.InvalidPolicyError")
++    assert.equal(isolated.saved.length, 0)
++    yield* service.reply({ requestID: asked.id, reply: "once" })
++    isolated.policies.push({ action: "tool.use", resource: `read:${file}`, effect: "deny" })
++    assert.equal((yield* service.ask(request, { aliases: { file: [file] } })).effect, "deny")
++  }), isolated)
++})
++
++test("private Ocode reads, writes and shell access require fresh approval", async () => {
 +  const { Global } = await import("@opencode/util/global")
 +  const isolated = fixture(SessionTable, EventSequenceTable)
 +  const id = "ses_private"
@@ -12997,12 +13554,181 @@ index 0000000000000000000000000000000000000000..05dd6426a829c0e63722770a60a36e61
 +    yield* service.reply({ requestID: first.request.id, reply: "once" })
 +    yield* Fiber.join(first.fiber)
 +    for (const request of [read, shell(`cat "${file}"`), shell("Get-Content $env:OPENCODE_CONFIG")]) {
-+      assert.equal((yield* service.ask(request)).effect, "ask")
++      const renewed = yield* service.ask(request)
++      assert.equal(renewed.effect, "ask")
++      yield* service.reply({ requestID: renewed.id, reply: "reject" })
 +      assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny")
 +    }
 +    assert.equal((yield* service.ask(shell("echo hello"))).effect, "allow")
++    // A direct PowerShell write is projected to edit, not an unknown shell.
++    const edit = { ...input(id, "update", [file]), save: [file] }
++    const write = yield* pending(service, edit)
++    assert.equal(write.request.metadata.required, true)
++    assert.equal(write.request.save, undefined)
++    yield* service.reply({ requestID: write.request.id, reply: "once" })
++    yield* Fiber.join(write.fiber)
 +    isolated.agentRules.push({ action: "read", resource: "*", effect: "deny" })
 +    assert.equal((yield* service.ask(read)).effect, "deny")
++  }), isolated)
++})
++
++test("protected names in literal output and search patterns still follow ordinary policy", async () => {
++  const { Global } = await import("@opencode/util/global")
++  const isolated = fixture(SessionTable, EventSequenceTable)
++  const id = "ses_private_literals"
++  isolated.add(id)
++  isolated.agentRules.push({ action: "*", resource: "*", effect: "allow" })
++  const file = `${Global.Path.config}/opencode.json`
++  const shell = (command, metadata) => ({ sessionID: id, agent: "build", action: "shell", resources: [command], metadata })
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    for (const command of [
++      "echo OPENCODE_CONFIG", "Write-Output 'OPENCODE_CONFIG_DIR'", `Write-Host "${file}"`,
++      "printf '%s\\n' 'OPENCODE_SERVICE_FILE'", "echo '$env:OPENCODE_CONFIG'",
++      "rg -n 'OPENCODE_CONFIG|OPENCODE_CONFIG_DIR' src",
++      "grep -F -e 'opencode/auth.json' README.md", `rg --fixed-strings "${file}" docs.md`,
++      "Select-String -Path src/policy.ts -Pattern 'OPENCODE_CONFIG' -SimpleMatch",
++      "Select-String -Pattern 'OPENCODE_SERVICE_FILE' -LiteralPath 'src/policy.ts'",
++    ]) assert.equal((yield* service.ask(shell(command))).effect, "allow", command)
++    for (const command of [
++      `cat '${file}'`, `Set-Content -LiteralPath '${file}' -Value 'example'`,
++      "echo $env:OPENCODE_CONFIG", 'echo "${OPENCODE_CONFIG_DIR}"', "echo %OPENCODE_SERVICE_FILE%",
++      "printenv OPENCODE_CONFIG", "Get-Item Env:OPENCODE_CONFIG_DIR", "node -p 'process.env.OPENCODE_CONFIG'",
++      "echo OPENCODE_CONFIG > log", "echo OPENCODE_CONFIG; whoami", "echo OPENCODE_CONFIG | sh",
++      "echo OPENCODE_CONFIG\nwhoami", "echo 'OPENCODE_CONFIG", "echo OPENCODE_CONFIG` whoami",
++      "echo $(cat opencode/auth.json)", "echo OPENCODE_CONFIG && cat file",
++      "grep 'needle' 'opencode/service.json'", "rg -f 'opencode/models.json' src",
++      `rg OPENCODE_CONFIG '${file}'`, "rg --file=OPENCODE_CONFIG src", "rg OPENCODE_CONFIG $file",
++      "grep 'OPENCODE_CONFIG' < file", "rg OPENCODE_CONFIG --pre cat src",
++      "Select-String -Pattern 'OPENCODE_CONFIG' -Path '.config\\opencode\\opencode.json'",
++      "Select-String -Path Env:OPENCODE_CONFIG -Pattern 'OPENCODE_CONFIG'",
++      "Select-String -Pattern 'OPENCODE_CONFIG' -Path $env:OPENCODE_CONFIG",
++    ]) {
++      assert.equal((yield* service.ask(shell(command))).effect, "ask", command)
++      assert.equal((yield* service.ask(shell(command)).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny", command)
++    }
++    const literal = "echo OPENCODE_CONFIG"
++    assert.equal((yield* service.ask(shell(literal, { required: true }))).effect, "ask")
++    assert.equal((yield* service.ask({ ...shell(literal), resources: ["echo", "OPENCODE_CONFIG"] })).effect, "ask")
++    isolated.policies.push({ action: "experimental.tool.auto", resource: "shell:*", effect: "deny" })
++    assert.equal((yield* service.ask(shell(literal))).effect, "ask")
++    isolated.policies.push({ action: "tool.use", resource: "shell:*", effect: "deny" })
++    assert.equal((yield* service.ask(shell(literal))).effect, "deny")
++  }), isolated)
++})
++
++test("literal patterns do not bypass unknown effects; actual access overrides saved shell approval", async () => {
++  const isolated = fixture(SessionTable, EventSequenceTable)
++  const id = "ses_private_unknown"
++  isolated.add(id)
++  const shell = (command, program = "powershell.exe") => ({
++    sessionID: id, agent: "build", action: "shell", resources: [command],
++    metadata: { filesystemEffects: "unknown", unknownCommand: command, unknownCwd: "D:/work", unknownShell: program },
++  })
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    const command = "rg -n 'OPENCODE_CONFIG' src"
++    const search = shell(command)
++    assert.equal((yield* service.ask(search).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny")
++    const first = yield* pending(service, search)
++    assert.notEqual(first.request.metadata.required, true)
++    yield* service.reply({ requestID: first.request.id, reply: { scope: "session", policy: "Unknown=SEA" } })
++    yield* Fiber.join(first.fiber)
++    assert.equal((yield* service.ask(search)).effect, "allow")
++    for (const request of [
++      shell("rg -n needle opencode/auth.json"), shell("rg OPENCODE_CONFIG $env:OPENCODE_CONFIG"),
++      shell("rg 'OPENCODE_CONFIG' src; whoami"), shell(command, "custom-shell"),
++    ]) {
++      const actual = yield* pending(service, request)
++      assert.equal(actual.request.metadata.required, true)
++      assert.equal(actual.request.save, undefined)
++      const error = yield* service.reply({ requestID: actual.request.id, reply: { scope: "session", policy: "Unknown=S" } }).pipe(Effect.flip)
++      assert.equal(error._tag, "Permission.InvalidPolicyError")
++      yield* service.reply({ requestID: actual.request.id, reply: "once" })
++      yield* Fiber.join(actual.fiber)
++      const renewed = yield* service.ask(request)
++      assert.equal(renewed.effect, "ask")
++      yield* service.reply({ requestID: renewed.id, reply: "reject" })
++      assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny")
++    }
++  }), isolated)
++})
++
++test("cross-drive and whole-drive searches require a fresh decision despite a stored recursive grant", async () => {
++  const isolated = fixture(SessionTable, EventSequenceTable)
++  const id = "ses_drive_scan"
++  isolated.add(id)
++  const search = (file, action = "glob") => ({
++    ...input(id, "read", [file]), action, resources: ["*.ts"], directories: [file], save: ["*"],
++    metadata: { filesystemReadScope: "recursive" },
++  })
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    const boundary = yield* pending(service, { ...search("X:/docs"), action: "external_directory", resources: ["X:/docs/*"] })
++    yield* service.reply({ requestID: boundary.request.id, reply: { scope: "session", policy: "R=S*" } })
++    yield* Fiber.join(boundary.fiber)
++    assert.equal(yield* service.allows(input(id, "read", ["X:/docs/note.ts"])), true)
++    const copy = search("X:/docs", "grep")
++    assert.equal(yield* service.allows(copy), false)
++    for (const request of [copy, search("X:/docs"), { ...input(id, "read", ["X:/docs"]), access: "listing" }]) {
++      const item = yield* pending(service, request)
++      const action = request.action === "read" ? "directory listing" : `${request.action}, recursive`
++      assert.equal(item.request.metadata.driveScanWarning, `Cross-drive scan: D:\\work -> X:\\docs (${action})`)
++      assert.ok(item.request.message.includes(item.request.metadata.driveScanWarning))
++      assert.equal(item.request.metadata.required, true)
++      assert.equal(item.request.save, undefined)
++      for (const reply of ["always", "session_read", { scope: "session", policy: "R=S*" }]) {
++        const error = yield* service.reply({ requestID: item.request.id, reply }).pipe(Effect.flip)
++        assert.equal(error._tag, "Permission.InvalidPolicyError")
++      }
++      yield* service.reply({ requestID: item.request.id, reply: "once" })
++      yield* Fiber.join(item.fiber)
++      assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny")
++    }
++    const root = yield* pending(service, search("D:/"))
++    assert.match(root.request.message, /Whole-drive scan.*D:/)
++    yield* service.reply({ requestID: root.request.id, reply: "reject" })
++    assert.ok(Exit.isFailure(yield* Effect.exit(Fiber.join(root.fiber))))
++    isolated.policies.push({ action: "tool.use", resource: "grep:*", effect: "deny" })
++    assert.equal((yield* service.ask(copy)).effect, "deny")
++  }), isolated)
++})
++
++test("saved executable permissions cannot authorize a drive scan; ordinary searches retain their grants", async () => {
++  const isolated = fixture(SessionTable, EventSequenceTable)
++  const id = "ses_drive_shell"
++  isolated.add(id)
++  const shell = (command, cwd = "D:/work") => ({
++    sessionID: id, agent: "build", action: "shell", resources: [command],
++    metadata: { filesystemEffects: "unknown", unknownCommand: command, unknownCwd: cwd, unknownShell: "powershell.exe" },
++  })
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    const local = yield* pending(service, shell("rg needle src"))
++    assert.notEqual(local.request.metadata.required, true)
++    yield* service.reply({ requestID: local.request.id, reply: { scope: "session", policy: "Unknown=SEA" } })
++    yield* Fiber.join(local.fiber)
++    assert.equal(yield* service.allows(shell("rg needle d:/work/src")), true)
++    for (const request of [
++      shell("rg needle X:/docs"), shell("rg --files .", "x:/data"), shell("rg needle D:/"),
++      shell("Get-ChildItem -LiteralPath 'X:\\' -Recurse"), shell("dir /s X:\\"), shell("tree X:"),
++      shell("cd X:\\data; gci -Recurse"), shell("wsl find /mnt/x/docs -type f"),
++      shell("python -c \"import os; print(list(os.walk('X:/docs')))\""),
++    ]) {
++      const item = yield* pending(service, request)
++      assert.equal(item.request.metadata.required, true, request.resources[0])
++      assert.match(item.request.metadata.driveScanWarning, /scan.*D:.*[XD]:/)
++      assert.equal(item.request.save, undefined)
++      const invalid = yield* service.reply({ requestID: item.request.id, reply: { scope: "session", policy: "Unknown=SEA" } }).pipe(Effect.flip)
++      assert.equal(invalid._tag, "Permission.InvalidPolicyError")
++      yield* service.reply({ requestID: item.request.id, reply: "once" })
++      yield* Fiber.join(item.fiber)
++      assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny")
++    }
++    const again = yield* pending(service, shell("rg needle X:/docs"))
++    yield* service.reply({ requestID: again.request.id, reply: "reject" })
++    assert.ok(Exit.isFailure(yield* Effect.exit(Fiber.join(again.fiber))))
++    assert.equal(yield* service.allows(shell("rg needle src")), true)
 +  }), isolated)
 +})
 +
@@ -13472,10 +14198,10 @@ index 0000000000000000000000000000000000000000..05dd6426a829c0e63722770a60a36e61
 +})
 diff --git a/packages/core/test/personalize/shell-runner-fixture.ts b/packages/core/test/personalize/shell-runner-fixture.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..590ce840a15a4a4028b96f966794184001760bf4
+index 0000000000000000000000000000000000000000..503cf65c36bbb087fc5f2acda9361dd5f2696c8a
 --- /dev/null
 +++ b/packages/core/test/personalize/shell-runner-fixture.ts
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,423 @@
 +import { describe, expect } from "bun:test"
 +import { Effect, Exit } from "effect"
 +import fs from "node:fs/promises"
@@ -13793,6 +14519,20 @@ index 0000000000000000000000000000000000000000..590ce840a15a4a4028b96f9667941840
 +  })
 +
 +  describe("ShellTool ordinary shell syntax", () => {
++    const windows = isWindows ? permissionIt.live : permissionIt.live.skip
++    windows("Windows rejects discovery before permission or execution even with a saved shell allow", () =>
++      withScanner((registry, directory) => Effect.gen(function* () {
++        const saved = yield* PermissionSaved.Service
++        const location = yield* Location.Service
++        yield* saved.add({ projectID: location.project.id, action: "shell", resources: ["*"] })
++        const marker = path.join(directory.active, "marker")
++        const result = yield* runPermissionCommand(registry, "Write-Output touched > marker; pwd; ls -la; which pwsh", marker, [])
++        expect(result.requests).toEqual([])
++        expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "error", error: {
++          message: expect.stringContaining("Local OS: Windows"),
++        } } })
++        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
++      }), "powershell.exe"))
 +    for (const shell of ["bash", "zsh"]) {
 +      const test = isWindows || !Bun.which(shell) ? permissionIt.live.skip : permissionIt.live
 +      for (const fixture of [
@@ -14901,10 +15641,10 @@ index 0000000000000000000000000000000000000000..acf1fd60864a93c1774bdc43a4ae19c1
 +}
 diff --git a/packages/tui/src/personalize/paired-patch-question.tsx b/packages/tui/src/personalize/paired-patch-question.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..50ab15be7732a3b27b57fa1152421fb6749f5247
+index 0000000000000000000000000000000000000000..0ecc3cd658669c05117bb8d6e2a5422590a6e0f9
 --- /dev/null
 +++ b/packages/tui/src/personalize/paired-patch-question.tsx
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,153 @@
 +/** @jsxImportSource @opentui/solid */
 +import { createMemo, createSignal, For, Index, Show, type JSX } from "solid-js"
 +import type { PermissionRequest } from "@opencode/client"
@@ -14957,6 +15697,7 @@ index 0000000000000000000000000000000000000000..50ab15be7732a3b27b57fa1152421fb6
 +      (!outside || choices(outside).includes("always")) && !selected().file && !selected().outside
 +  }
 +  const opts = () => {
++    if (canRememberFolder() && choices(req()).includes("policy")) return { once: "Once", policy: "Custom", always_folder: "Always in folder", reject: "Deny" }
 +    const options: Record<string, string> = {}
 +    for (const key of choices(req())) {
 +      options[key] = key === "policy" ? (canRememberFolder() ? "Custom" : "Custom CRUD…")
@@ -15309,79 +16050,159 @@ index 0000000000000000000000000000000000000000..3cefbdda22cecbdf1f867055f10896eb
 +}
 diff --git a/.personalize/provider-auth.test.mjs b/.personalize/provider-auth.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..03f781b48ba18671df068af76090cfb9d8de1626
+index 0000000000000000000000000000000000000000..ca78391b121e020f12a1bd90b9cbc1925c7ca406
 --- /dev/null
 +++ b/.personalize/provider-auth.test.mjs
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,150 @@
++import "./node-typescript.mjs"
 +import assert from "node:assert/strict"
 +import { test } from "node:test"
 +import { createRequire } from "node:module"
 +import { pathToFileURL } from "node:url"
-+import { provider401, providerOptions } from "../packages/core/src/personalize/provider-auth.ts"
 +
 +const core = createRequire(new URL("../packages/core/package.json", import.meta.url))
-+const { Effect } = await import(pathToFileURL(core.resolve("effect")).href)
++const { Effect, Stream } = await import(pathToFileURL(core.resolve("effect")).href)
 +const { HttpClientRequest, HttpClientResponse } = await import(pathToFileURL(core.resolve("effect/http")).href)
-+const request = HttpClientRequest.post("https://api.openai.com/v1/responses")
++const { AI } = await import(pathToFileURL(core.resolve("@opencode/ai/effect")).href)
++const { languageModel } = await import("../packages/ai/test/lib/model.ts")
++const { api: chat } = await import("../packages/ai/src/protocols/openai-chat.ts")
++const { failedResponse } = await import("../packages/ai/src/route/executor.ts")
++const { authRoutes, provider401, providerEvidence, storedLogin, withProviderAuth } = await import("../packages/core/src/personalize/provider-auth.ts")
 +
-+test("provider 401 names the post-hook OAuth endpoint and login command, discarding the original wire data", async () => {
-+  let cancelled = false
-+  const sent = HttpClientRequest.post("https://user:secret@chatgpt.com/backend-api/codex/responses?token=secret#secret", {
-+    headers: { authorization: "Bearer secret" },
++const openai = { id: "openai", oauth: false }
++const api = "https://api.openai.com/v1/responses"
++const codex = "https://chatgpt.com/backend-api/codex/responses"
++const consoleURL = "https://opencode.ai/zen/v1/responses"
++
++async function classified(url, message, status = 401) {
++  const request = HttpClientRequest.post(url, { headers: { authorization: "Bearer secret" } })
++  const response = Response.json({ error: { type: "authentication_error", message } }, {
++    status, headers: { "set-cookie": "secret", "x-request-id": "secret", "x-should-retry": "false" },
 +  })
-+  const raw = new Response(new ReadableStream({
-+    start(controller) { controller.enqueue(new TextEncoder().encode("Missing bearer or basic authentication in header: secret")) },
-+    cancel() { cancelled = true },
-+  }), { status: 401, headers: { "set-cookie": "secret" } })
-+  const options = providerOptions({ http: (_, next) => next(sent), webSocket: { session: "keep" } }, "openai")
-+  const result = await Effect.runPromise(options.http(request, (outbound) => {
-+    assert.equal(outbound, sent)
-+    return Effect.succeed(HttpClientResponse.fromWeb(outbound, raw))
-+  }))
-+  assert.equal(result.status, 401)
-+  assert.equal(cancelled, true)
-+  assert.equal(options.webSocket.session, "keep")
-+  const body = await Effect.runPromise(result.text)
-+  assert.equal(JSON.parse(body).error.message,
-+    'HTTP 401 from https://chatgpt.com/backend-api/codex/responses. Provider "openai" (ChatGPT OAuth) is not logged in or token expired — run: ocode auth login openai')
-+  assert.doesNotMatch(JSON.stringify([result.headers, result.request.url, result.request.headers, body]), /secret|Missing bearer/i)
++  return Effect.runPromise(failedResponse(HttpClientResponse.fromWeb(request, response)))
++}
++
++test("post-hook 401 reaches the real executor intact; only its public diagnostic is redacted", async () => {
++  const model = languageModel({ id: "test", provider: "opencode", api: chat.with({ baseURL: "https://opencode.ai/zen/v1" }) })
++  const request = { model, system: [], messages: [], tools: [], http: { headers: { authorization: "Bearer secret" } } }
++  authRoutes.set(request.http, { providerID: "opencode" })
++  const body = JSON.stringify({ error: { type: "authentication_error", message: "Sign in with SSO again to use secret." } })
++  let calls = 0
++  const options = { http: (sent) => {
++    calls++
++    assert.equal(sent.headers.authorization, "Bearer secret")
++    const response = new Response(body, { status: 401, headers: { "x-request-id": "secret-id", "x-should-retry": "true" } })
++    return Effect.succeed(HttpClientResponse.fromWeb(sent, response))
++  } }
++  const error = await Effect.runPromise(Effect.gen(function* () {
++    const client = withProviderAuth(yield* AI.Service)
++    return yield* Effect.flip(Stream.runDrain(client.stream(request, options)))
++  }).pipe(Effect.provide(AI.layerFetch)))
++  assert.equal(calls, 1)
++  const recorded = providerEvidence(error)
++  assert.equal(recorded.reason.body, body)
++  assert.equal(recorded.reason.http.headers["x-request-id"], "secret-id")
++  assert.equal(error.isRetryable, true)
++  assert.match(error.reason.message, /Sign in with SSO again\.$/)
++  assert.doesNotMatch(JSON.stringify(error), /secret|auth login/)
 +})
 +
-+test("sanitized 401 requests preserve supported methods but discard custom methods from hooks", async () => {
-+  for (const [method, expected] of [["PATCH", "PATCH"], ["PROPFIND", "POST"]]) {
-+    const sent = HttpClientRequest.fromWeb(new Request(`${request.url}?token=secret`, { method }))
-+    const options = providerOptions({ http: (_, next) => next(sent) }, "openai")
-+    const result = await Effect.runPromise(options.http(request, (outbound) => {
-+      assert.equal(outbound.method, method)
-+      return Effect.succeed(HttpClientResponse.fromWeb(outbound, new Response("secret", { status: 401 })))
-+    }))
-+    assert.equal(result.request.method, expected)
-+    assert.equal(result.request.url, request.url)
-+    assert.doesNotMatch(await Effect.runPromise(result.text), /secret/)
++test("Console plugin SSO and signed-out reasons survive; executor evidence stays private", async () => {
++  for (const [message, expected] of [
++    ["Sign in with SSO again to use secret organization.", "Sign in with SSO again."],
++    ["Reconnect OpenCode Console to continue.", "Reconnect OpenCode Console to continue."],
++  ]) {
++    const original = await classified(consoleURL, message)
++    const request = { model: { provider: "opencode" } }
++    authRoutes.set(request, { providerID: "opencode", login: Effect.succeed({ id: "opencode", oauth: true }) })
++    const client = withProviderAuth({ stream: () => Stream.fail(original) })
++    const error = await Effect.runPromise(Effect.flip(Stream.runDrain(client.stream(request))))
++    const recorded = providerEvidence(error)
++    assert.equal(recorded, original)
++    assert.ok(recorded.reason.body.includes(message))
++    assert.equal(recorded.reason.http.headers["x-request-id"], "secret")
++    assert.ok(error.reason.message.endsWith(expected))
++    assert.equal(error.reason.http.status, 401)
++    assert.equal(error.reason.http.headers["x-should-retry"], "false")
++    assert.equal(error.reason.body, undefined)
++    assert.doesNotMatch(JSON.stringify(error), /secret|auth login/)
 +  }
 +})
 +
-+test("API keys, custom gateways and invalid IDs are not mislabeled as ChatGPT or turned into shell commands", () => {
-+  assert.doesNotMatch(provider401("openai", request.url).message, /ChatGPT/)
-+  assert.match(provider401("openai", request.url, { "chatgpt-account-id": "secret" }).message, /ChatGPT OAuth/)
-+  const other = provider401("acme-ai", "https://proxy.example:444/api/private-token?key=secret")
-+  assert.equal(other.endpoint, "https://proxy.example:444")
-+  assert.match(other.message, /Provider "acme-ai".*ocode auth login acme-ai$/)
-+  assert.doesNotMatch(other.message, /private-token|secret|ChatGPT/)
-+  assert.doesNotMatch(provider401("openai; echo secret", "invalid secret").message, /secret|echo/)
++test("provider ID is not an integration; custom gateways never inherit OpenAI login", () => {
++  for (const id of ["bailian-token-plan", "wrkollama-lclflname", "acme-ai"]) {
++    const synthetic = { id, methods: [{ type: "key" }], connections: [] }
++    const result = provider401(id, "https://gateway.example:444/secret?key=secret", "secret", storedLogin(synthetic))
++    assert.equal(result.endpoint, "https://gateway.example:444")
++    assert.ok(result.message.includes(`Provider "${id}"`))
++    assert.match(result.message, /credentials/)
++    assert.doesNotMatch(result.message, /auth login|secret/)
++  }
++  const proxy = provider401("openai", "http://127.0.0.1:47821/v1/responses", "secret", { ...openai, oauth: true })
++  assert.doesNotMatch(proxy.message, /ChatGPT|auth login|secret/)
++  assert.doesNotMatch(provider401("acme; echo secret", "invalid", "", { id: "bad;cmd" }).message, /secret|cmd|login/)
++  assert.match(provider401("alias", "https://example.org", "", { id: "registered" }).message, /auth login registered$/)
 +})
 +
-+test("successful refresh, non-401 responses and transport failures pass through unchanged", async () => {
-+  for (const status of [200, 400, 403, 429, 500]) {
-+    const response = HttpClientResponse.fromWeb(request, new Response("untouched", { status }))
-+    const options = providerOptions({}, "openai")
-+    assert.equal(await Effect.runPromise(options.http(request, () => Effect.succeed(response))), response)
++test("only the resolved stored credential can supply a login command and method", () => {
++  const integration = { id: "openai", methods: [{ type: "oauth" }, { type: "key" }], connections: [
++    { type: "credential", id: "one", method: "oauth" }, { type: "credential", id: "two", method: "key" },
++  ] }
++  assert.deepEqual(storedLogin(integration, "two"), openai)
++  assert.deepEqual(storedLogin(integration, "one"), { ...openai, oauth: true })
++  assert.equal(storedLogin(integration, "missing"), undefined)
++  assert.equal(storedLogin(integration), undefined)
++  assert.equal(storedLogin(undefined, "one"), undefined)
++  assert.equal(storedLogin({ ...integration, methods: [{ type: "env" }] }, "one"), undefined)
++})
++
++test("originator and request IDs never label an API key as ChatGPT OAuth", async () => {
++  const original = await classified(api, "secret")
++  const model = { provider: "openai" }
++  const request = { model, http: { headers: { originator: "opencode", "thread-id": "secret", "x-client-request-id": "secret" } } }
++  authRoutes.set(request.http, { providerID: "openai", login: Effect.succeed(openai) })
++  const client = withProviderAuth({ generate: () => Effect.fail(original) })
++  const error = await Effect.runPromise(Effect.flip(client.generate(request)))
++  assert.doesNotMatch(error.reason.message, /ChatGPT|secret/)
++  assert.match(error.reason.message, /ocode auth login openai$/)
++  assert.doesNotMatch(provider401("openai", codex, "", openai).message, /ChatGPT/)
++  assert.doesNotMatch(provider401("openai", api, "", { ...openai, oauth: true }).message, /ChatGPT/)
++  assert.match(provider401("openai", codex, "", { ...openai, oauth: true }).message, /ChatGPT OAuth/)
++})
++
++test("stream, generation and both compaction mechanisms redact only after classification", async () => {
++  const raw = await classified("https://user:secret@chatgpt.com/backend-api/codex/responses?token=secret#secret", "secret")
++  const model = { provider: "alias" }
++  const request = { model, http: {} }
++  authRoutes.set(request.http, { providerID: "openai", login: Effect.succeed({ id: "openai", oauth: true }) })
++  const fail = () => Effect.fail(raw)
++  const client = withProviderAuth({ stream: () => Stream.fail(raw), generate: fail, compact: fail })
++  for (const call of [Stream.runDrain(client.stream(request)), client.generate(request),
++    client.compact({ ...request }, { mechanism: "trigger" }), client.compact({ ...request }, { mechanism: "endpoint" })]) {
++    const error = await Effect.runPromise(Effect.flip(call))
++    assert.equal(error.reason.http.url, "https://chatgpt.com/backend-api/codex/responses")
++    assert.equal(providerEvidence(error), raw)
++    assert.match(error.reason.message, /Provider "openai" \(ChatGPT OAuth\).*ocode auth login openai/)
++    assert.doesNotMatch(JSON.stringify(error), /secret/)
 +  }
-+  const refreshed = HttpClientResponse.fromWeb(request, new Response("renewed"))
-+  const options = providerOptions({ http: () => Effect.succeed(refreshed) }, "openai")
-+  assert.equal(await Effect.runPromise(options.http(request, () => assert.fail("unexpected retry"))), refreshed)
-+  const failure = new Error("network unavailable")
-+  assert.equal(await Effect.runPromise(Effect.flip(providerOptions({}, "openai").http(request, () => Effect.fail(failure)))), failure)
++})
++
++test("success, transport options, non-session calls and non-401 errors pass through unchanged", async () => {
++  const options = { http: () => assert.fail("unexpected HTTP"), webSocket: { session: "keep" } }
++  const client = withProviderAuth({ generate: (_, supplied) => Effect.succeed(supplied) })
++  assert.equal(await Effect.runPromise(client.generate({}, options)), options)
++  const transport = new Error("transport failure")
++  const request = {}
++  authRoutes.set(request, { providerID: "openai" })
++  const failing = withProviderAuth({ stream: () => Stream.fail(transport) })
++  assert.equal(await Effect.runPromise(Effect.flip(Stream.runDrain(failing.stream(request)))), transport)
++  for (const status of [400, 401, 403, 429, 500]) {
++    const original = await classified(api, "original", status)
++    const client = withProviderAuth({ generate: () => Effect.fail(original) })
++    const request = {}
++    if (status !== 401) authRoutes.set(request, { providerID: "openai", login: Effect.die("unexpected login lookup") })
++    assert.equal(await Effect.runPromise(Effect.flip(client.generate(request))), original)
++  }
 +})
 diff --git a/.personalize/websearch.test.mjs b/.personalize/websearch.test.mjs
 new file mode 100644
@@ -15528,55 +16349,96 @@ index 0000000000000000000000000000000000000000..39a5c5ef2b927264989e9b9238e74e5c
 +})
 diff --git a/packages/core/src/personalize/provider-auth.ts b/packages/core/src/personalize/provider-auth.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..6edae139dfdf8f690a153f41dc7c409a070a54be
+index 0000000000000000000000000000000000000000..db684ce14021dc7509f6d1dc974895f04c750e15
 --- /dev/null
 +++ b/packages/core/src/personalize/provider-auth.ts
-@@ -0,0 +1,46 @@
-+import type { StreamOptions } from "@opencode/ai/effect"
-+import { Effect, Option } from "effect"
-+import { HttpClientRequest, HttpClientResponse, HttpMethod } from "effect/http"
+@@ -0,0 +1,87 @@
++import { AI, AIError, HttpContext, type LLMRequest } from "@opencode/ai/effect"
++import type { Integration } from "../integration"
++import { Context, Effect, Layer, Stream } from "effect"
 +
-+// Gateways may embed keys in paths as well as in userinfo, queries and fragments.
++// Gateways can put keys in paths, userinfo, queries or fragments.
 +const publicPath = /^\/(?:backend-api\/codex\/?|v\d+(?:beta)?\/?)?(?:(?:chat\/completions|responses(?:\/compact)?|messages|completions|models|embeddings|images\/generations)\/?)?$/
++const safeID = /^[a-z0-9][a-z0-9_.-]{0,127}$/i
++type Login = { id: string; oauth: boolean }
++type Route = { providerID: string; login?: Effect.Effect<Login | undefined> }
 +
-+export function provider401(providerID: string, target: string, headers: Record<string, unknown> = {}) {
++// Config can synthesize an integration with a "key" method even when the
++// request used settings.apiKey. Only recommend reconnecting a stored login.
++export function storedLogin(integration?: Integration.Info, credentialID?: string): Login | undefined {
++  if (!credentialID || !integration) return
++  const connection = integration.connections.find((entry) => entry.type === "credential" && entry.id === credentialID)
++  if (connection?.type !== "credential" || !integration.methods.some((method) => method.type === connection.method)) return
++  return { id: integration.id, oauth: connection.method === "oauth" }
++}
++
++// Never put integration details in the request. Resolve them only on failure.
++export const authRoutes = new WeakMap<object, Route>()
++
++// Keep the complete post-hook executor error available for internal diagnosis
++// while the diagnostic lives, never as a serializable field, message or cause.
++const evidence = new WeakMap<AIError, AIError>()
++export const providerEvidence = (diagnostic: AIError) => evidence.get(diagnostic)
++
++export function provider401(providerID: string, target: string, reason: string, login?: Login) {
 +  const url = URL.parse(target)
 +  const endpoint = url && /^(?:https?|wss?):$/.test(url.protocol)
 +    ? url.origin + (url.pathname !== "/" && publicPath.test(url.pathname) ? url.pathname : "")
 +    : "unknown endpoint"
-+  const id = /^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(providerID) ? providerID : undefined
-+  const chatGPT = id === "openai" && (
-+    url?.hostname === "chatgpt.com" || headers["chatgpt-account-id"] !== undefined ||
-+    headers.originator === "opencode" ||
-+    (url?.hostname === "api.openai.com" && headers["thread-id"] !== undefined && headers["x-client-request-id"] !== undefined)
-+  )
-+  const provider = id ? `Provider "${id}"` : "Provider"
-+  const login = id ? `ocode auth login ${id}` : "ocode auth login"
-+  const message = `${provider}${chatGPT ? " (ChatGPT OAuth)" : ""} is not logged in or token expired — run: ${login}`
-+  return { endpoint, message: `HTTP 401 from ${endpoint}. ${message}` }
++  const provider = safeID.test(providerID) ? `Provider "${providerID}"` : "Provider"
++  const codex = (url?.origin === "https://chatgpt.com" || url?.origin === "wss://chatgpt.com") &&
++    /^\/backend-api\/codex(?:\/|$)/.test(url.pathname)
++  const openai = codex || url?.origin === "https://api.openai.com" || url?.origin === "wss://api.openai.com"
++  const consoleHost = url?.protocol === "https:" && /(^|\.)opencode\.ai$/.test(url.hostname)
++  const canLogin = login && safeID.test(login.id) && endpoint !== "unknown endpoint" &&
++    (openai || (providerID !== "openai" && login.id !== "openai")) &&
++    (consoleHost || (login.id !== "opencode" && login.id !== "opencode-go"))
++  const oauth = login?.id === "openai" && login.oauth && codex
++  const prefix = `HTTP 401 from ${endpoint}. ${provider}${oauth ? " (ChatGPT OAuth)" : ""}.`
++  // Only translate known Console instructions. Never copy organization names or arbitrary upstream text.
++  if (providerID === "opencode" || providerID === "opencode-go" || login?.id === "opencode") {
++    if (reason.startsWith("Sign in with SSO again to use ")) return { endpoint, message: `${prefix} Sign in with SSO again.` }
++    if (reason === "Reconnect OpenCode Console to continue.")
++      return { endpoint, message: `${prefix} Reconnect OpenCode Console to continue.` }
++  }
++  const action = canLogin ? `Run: ocode auth login ${login.id}` : "Check configured credentials or gateway authentication."
++  return { endpoint, message: `${prefix} ${action}` }
 +}
 +
-+// Only session model calls, never managed-server Basic auth. Let provider hooks handle
-+// refresh first, then replace the failed response before the executor stores its body.
-+export function providerOptions(options: StreamOptions, providerID: string): StreamOptions {
-+  return {
-+    ...options,
-+    http: (request, next) => (options.http ? options.http(request, next) : next(request)).pipe(
-+      Effect.map((response) => {
-+        if (response.status !== 401) return response
-+        const original = HttpClientResponse.toWeb(response)
-+        if (Option.isSome(original)) void original.value.body?.cancel().catch(() => {})
-+        const sent = response.request
-+        const { endpoint, message } = provider401(providerID, sent.url, sent.headers)
-+        // Hooks can supply custom verbs. This request is diagnostic only, never sent.
-+        const method = HttpMethod.isHttpMethod(sent.method) ? sent.method : "POST"
-+        return HttpClientResponse.fromWeb(
-+          HttpClientRequest.make(method)(endpoint),
-+          Response.json({ error: { message } }, { status: 401 }),
-+        )
-+      }),
-+    ),
++// Let the executor record the post-hook response unchanged. Only the diagnostic
++// leaving the AI client is sanitized; the original error is not a public cause.
++export function withProviderAuth(client: AI.Interface): AI.Interface {
++  const failure = (request: LLMRequest) => (error: AIError) => {
++    if (!(error instanceof AIError)) return Effect.fail(error)
++    const http = error.reason.http
++    if (http?.status !== 401) return Effect.fail(error)
++    const route = authRoutes.get(request.http ?? request)
++    if (!route) return Effect.fail(error)
++    return Effect.flatMap(route.login ?? Effect.succeed(undefined), (login) => {
++      const { endpoint, message } = provider401(route.providerID, http.url, error.reason.message, login)
++      const retry = http.headers["x-should-retry"]
++      const headers: Record<string, string> = {}
++      if (retry === "true" || retry === "false") headers["x-should-retry"] = retry
++      const diagnostic = new AIError({
++        reason: new AIError.Authentication({ message, http: new HttpContext({ url: endpoint, status: 401, headers }) }),
++      })
++      evidence.set(diagnostic, error)
++      return Effect.fail(diagnostic)
++    })
 +  }
++  return {
++    ...client,
++    stream: (request, options) => client.stream(request, options).pipe(Stream.catch((error) => Stream.fromEffect(failure(request)(error)))),
++    generate: (request, options) => client.generate(request, options).pipe(Effect.catch(failure(request))),
++    // The two compact overloads differ in their success types only; pass both through unchanged.
++    compact: ((...args: Parameters<AI.Interface["compact"]>) =>
++      client.compact(...args).pipe(Effect.catch(failure(args[0])))) as AI.Interface["compact"],
++  }
++}
++
++export function decorate(stock: typeof import("../effect/app-node-platform")) {
++  return { aiClient: stock.aiClient.mapLayer((layer) => layer.pipe(Layer.flatMap((context) =>
++    Layer.succeed(AI.Service, withProviderAuth(Context.get(context, AI.Service)))))) }
 +}
 diff --git a/packages/core/src/personalize/websearch-privacy.ts b/packages/core/src/personalize/websearch-privacy.ts
 new file mode 100644
@@ -15743,6 +16605,374 @@ index 0000000000000000000000000000000000000000..5b247c587640d01158b03ec4b45e3151
 +  })
 +  return { ...registry, pre }
 +}
+diff --git a/packages/core/src/personalize/protected-shell.ts b/packages/core/src/personalize/protected-shell.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fea62a78fb90a02ceed9702cdd7ef39774edf78d
+--- /dev/null
++++ b/packages/core/src/personalize/protected-shell.ts
+@@ -0,0 +1,86 @@
++import path from "node:path"
++
++const normalize = (value: string) => value.replaceAll("\\", "/").toLowerCase()
++const protectedName = /\bopencode_(?:config(?:_dir)?|service_file)\b|\.config\/opencode\b|\bopencode\/(?:auth|service|models)\.json\b/
++
++// Recognize only complete, static invocations. Never strip quoted strings
++// from an arbitrary script: they can be filenames, code, or expansions.
++function literalReference(command: string, mentions: (value: string, tree?: boolean) => boolean, shell?: unknown, cwd?: unknown) {
++  const program = typeof shell === "string" ? path.win32.basename(shell).toLowerCase() : ""
++  const powershell = /^(?:powershell|pwsh)(?:\.exe)?$/.test(program)
++  if (shell !== undefined && !powershell && !/^(?:bash|dash|sh)(?:\.exe)?$/.test(program)) return false
++  const head = /^[ \t]*([a-zA-Z-]+)[ \t]+/.exec(command)
++  if (!head) return false
++  const name = head[1]!.toLowerCase()
++  if (shell !== undefined && !powershell && (name !== head[1] || name.includes("-"))) return false
++  const args: string[] = []
++  // No concatenation, line breaks, redirects, globs, escapes or substitutions.
++  // Only single quotes make a dollar sign inert in both sh and PowerShell.
++  const word = /(?:'([a-zA-Z0-9_.:/\\+ =|$%-]+)'|"([a-zA-Z0-9_.:/\\+ =|%-]+)"|([a-zA-Z0-9_.:/\\+-]+))(?:[ \t]+|$)/y
++  word.lastIndex = head[0].length
++  while (word.lastIndex < command.length) {
++    const token = word.exec(command)
++    if (!token) return false
++    const value = token[1] ?? token[2] ?? token[3]!
++    // A backslash may escape whitespace or a quote. Quoted switches
++    // can become positional arguments rather than PowerShell parameters.
++    if (value.endsWith("\\") || (!powershell && token[3]?.includes("\\")) ||
++      (!token[3] && value.startsWith("-")) || (value.includes("%") && name !== "printf")) return false
++    args.push(value)
++  }
++  if (name === "echo" || name === "write-host" || name === "write-output")
++    return args.every((arg) => !arg.startsWith("-"))
++  if (name === "printf") return args[0] === "%s" || args[0] === "%s\\n"
++
++  // Options that take filenames (-f, --file, --pre, etc.) are deliberately
++  // absent. A search must have a separate, explicit, non-private input.
++  const ordinaryFile = (value: string) => {
++    const file = normalize(value).replace(/^\.\//, "")
++    if (!/^(?:[a-z]:\/|\/)?[a-z0-9_.][a-z0-9_./ -]*$/.test(file) ||
++      /(?:^|\/)\.\.?(?:\/|$)|\/\/|[. ](?:\/|$)/.test(file) || mentions(file)) return false
++    if (typeof cwd !== "string") return !mentions(file, name === "rg")
++    const paths = /^[a-z]:[\\/]/i.test(cwd) ? path.win32 : path.posix
++    return !mentions(paths.resolve(cwd, file), name === "rg")
++  }
++  if (name === "select-string") {
++    let pattern: string | undefined
++    let file: string | undefined
++    let simple = false
++    for (let i = 0; i < args.length; i++) {
++      const option = args[i]!.toLowerCase()
++      if (option === "-simplematch" && !simple) { simple = true; continue }
++      const value = args[++i]
++      if (!value || value.startsWith("-")) return false
++      if (option === "-pattern" && !pattern) pattern = value
++      else if ((option === "-path" || option === "-literalpath") && !file) file = value
++      else return false
++    }
++    return !!pattern && mentions(pattern) && !!file && ordinaryFile(file)
++  }
++  if (name !== "rg" && name !== "grep") return false
++  let i = 0
++  while (/^(?:-[inHF]+|--line-number|--fixed-strings|--ignore-case)$/.test(args[i] ?? "")) i++
++  if (["--", "-e", "--regexp"].includes(args[i] ?? "")) i++
++  const pattern = args[i++]
++  return !!pattern && !pattern.startsWith("-") && mentions(pattern) && i < args.length && args.slice(i).every(ordinaryFile)
++}
++
++// This only decides whether to force a fresh reply. It never authorizes a
++// command, changes unknown-effect classification or removes an access check.
++export function protectedShell(roots: readonly string[]) {
++  const paths = roots.map(normalize)
++  const mentions = (text: string, tree = false) => {
++    const value = normalize(text)
++    return protectedName.test(value) || paths.some((root) =>
++      value.includes(root) || (tree && root.startsWith(value.replace(/\/$/, "") + "/")))
++  }
++  return (resources: readonly string[], metadata?: Readonly<Record<string, unknown>>) => {
++    if (metadata?.unknownMachine) return false
++    const resource = resources.join(" ")
++    const command = String(metadata?.unknownCommand ?? resource)
++    if (command.trim() !== resource.trim()) return mentions(resource) || mentions(command)
++    if (!mentions(command)) return false
++    return resources.length !== 1 || metadata?.reason !== undefined ||
++      !literalReference(command, mentions, metadata?.unknownShell, metadata?.unknownCwd)
++  }
++}
+diff --git a/packages/core/src/personalize/drive-scan.ts b/packages/core/src/personalize/drive-scan.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fca5c0cfa61aad3479c77a4942360a177833e6b5
+--- /dev/null
++++ b/packages/core/src/personalize/drive-scan.ts
+@@ -0,0 +1,201 @@
++import path from "node:path"
++import { readFileSync } from "node:fs"
++import type { Facts, RequestLike } from "@opencode/schema/personalize/permission-policy"
++import { scan, scanPowerShell } from "../shell/scan.js"
++
++// Preserve native Linux paths (including backslashes and real /mnt/x mounts).
++// Translate WSL argument spellings only when the host location is Windows.
++function linuxPath(file: string) {
++  return process.platform === "linux" && file.startsWith("/") && !file.startsWith("//")
++}
++
++function absolute(value: string, base: string) {
++  if (linuxPath(base) && !/^(?:[a-z]:|\\\\|\/\/)/i.test(value)) return path.posix.resolve(base, value)
++  const file = value.replaceAll("\\", "/").replace(/^\/\/[?.]\/UNC\//i, "//").replace(/^\/\/[?.]\//, "")
++    .replace(/^\/(?:mnt|cygdrive)\/([a-z])(?=\/|$)/i, "$1:")
++  const drive = /^([a-z]):/i.exec(file)
++  if (drive) return path.win32.normalize(`${drive[1]!.toUpperCase()}:/${file.slice(2)}`).replaceAll("\\", "/")
++  if (/^\/\/[^/]+\/[^/]+/.test(file) || /^[a-z]:|^\/\//i.test(base))
++    return path.win32.resolve(base, file).replaceAll("\\", "/")
++  return path.posix.resolve(base, file)
++}
++
++// The mount namespace, not the device number, is the boundary: bind mounts
++// can expose a different tree on the same device. Read only kernel metadata;
++// never stat the target, follow links or activate an automount pre-approval.
++function linuxMounts(): string[] | null {
++  try {
++    const roots = new Set<string>()
++    for (const row of readFileSync("/proc/self/mountinfo", "utf8").split("\n")) {
++      if (!row) continue
++      const point = row.split(" ", 6)[4]
++      if (!point?.startsWith("/") || !row.includes(" - ")) return null
++      roots.add(point.replace(/\\(040|011|012|134)/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))))
++    }
++    return roots.has("/") ? [...roots].sort((a, b) => b.length - a.length) : null
++  } catch {
++    return null
++  }
++}
++
++function volume(file: string, mounts?: string[] | null) {
++  const windows = /^(?:[a-z]:|\/\/[^/]+\/[^/]+)/i.exec(file)
++  if (windows) return windows[0].toUpperCase()
++  return mounts?.find(root => file === root || file.startsWith(root + "/")) ?? "/"
++}
++
++const traversal = /\b(?:get-childitem|gci|dir|ls|tree|find|findstr|fd|fdfind|rg|ripgrep|grep|egrep|fgrep|select-string|sls|du|robocopy|where|locate|glob|rglob|walk|walkdir|scandir|readdir(?:sync)?|opendir(?:sync)?|listdir|iterdir|(?:enumerate|get)(?:files|directories|filesystementries)|recurse|recursive)\b/i
++const listing = /^(?:get-childitem|gci|dir|ls|tree|find|findstr|fd|fdfind|rg|ripgrep|grep|egrep|fgrep|select-string|sls|du|robocopy|where|locate|cd|chdir|pushd|set-location|push-location)$/i
++
++// Keep the complete command, including earlier directory changes. A scanner
++// failure is not evidence of safety: inspect embedded paths in scripts too.
++function shellTargets(command: string, shell: string, cwd: string,
++  check: (target: string, recursive?: boolean, operation?: string) => void) {
++  if (!traversal.test(command) && !/[\\/]\*\*|[a-z]:[\\/][^\s]*[*?]/i.test(command)) return
++  const program = path.win32.basename(shell).toLowerCase().replace(/\.exe$/, "")
++  const parsed = /^(?:powershell|pwsh)$/.test(program) ? scanPowerShell(command)
++    : scan(command, program === "bash" || program === "zsh" ? program : "posix")
++  const commands = parsed.kind === "scanned" ? parsed.commands : []
++  if (commands.length === 1 && /^(?:echo|write-host|write-output|printf)$/i.test(commands[0]!.words[0] ?? "") &&
++      !/[$`*?<>]/.test(command)) return
++  const operation = command.match(traversal)?.[0] ?? "shell"
++  check(cwd, false, `${operation} working directory`)
++  const enumeration = command.match(/\b(?:get-psdrive|getdrives|getlogicaldrives)\b/i)?.[0]
++  let unresolved = enumeration && `drive enumeration (${enumeration}; unresolved drive)`
++  // MSYS/Git Bash spell drive roots /x; WSL uses /mnt/x.
++  const target = (file: string) => absolute(
++    /^[a-z]:/i.test(cwd) && /^(?:bash|sh|zsh)$/.test(program)
++      ? file.replace(/^\/([a-z])(?=\/|$)/i, "$1:") : file, cwd)
++  for (const { words } of commands) {
++    const name = path.win32.basename(words[0] ?? "").replace(/\.exe$/i, "")
++    if (!listing.test(name)) continue
++    // For a single plain search, only operands after the literal pattern
++    // can be directories. Never discard flags, scripts or substitutions.
++    const args = words.slice(1)
++    let pattern = 0
++    while (/^(?:-[inHF]+|--line-number|--fixed-strings|--ignore-case)$/.test(args[pattern] ?? "")) pattern++
++    const literalSearch = commands.length === 1 && /^(?:rg|grep)$/i.test(name) &&
++      !/[$`;&|<>()\r\n]/.test(command) && args.length >= pattern + 2 &&
++      !args.slice(pattern).some(arg => arg.startsWith("-") || /[*?]/.test(arg))
++    const recursive = /^(?:rg|ripgrep|find|fd|fdfind|tree|du)$/i.test(name) ||
++      (/^(?:dir|findstr|robocopy)$/i.test(name) && args.some(arg => /^\/s$/i.test(arg))) ||
++      args.some(arg => /^(?:-[a-z]*R[a-z]*|--recursive|-recurse)$/i.test(arg))
++    let operands = 0
++    for (const arg of literalSearch ? args.slice(pattern + 1) : args) {
++      const file = arg.replace(/^-(?:literalpath|path):/i, "").replace(/^--[\w-]+=/, "")
++      if (file.startsWith("-") || (!linuxPath(cwd) && /^\/[a-z]$/i.test(file) && /^(?:dir|findstr|robocopy)$/i.test(name))) continue
++      if (/[$`]|%[^%]+%|![^!]+!/.test(file)) {
++        // Show the variable name, never evaluate it or echo unrelated argv.
++        const variable = file.match(/\$(?:\{[\w:]+\}|[\w:]+)|%[\w:]+%|![\w:]+!/)?.[0]
++        unresolved = `${variable ?? "dynamic path"} (${name}; unresolved drive)`
++      }
++      if (linuxPath(cwd) || literalSearch || args.includes("--files") ||
++          /^(?:[a-z]:|[\\/]|\.\.?(?:[\\/]|$))|[\\/]\.\.(?:[\\/]|$)/i.test(file)) {
++        check(target(file), recursive, name)
++        operands++
++      }
++    }
++    // No path means the current tree for e.g. `rg pattern`, `fd pattern`
++    // and `find -type f`. Conversely `rg --files src` excludes sibling mounts.
++    const patternOnly = /^(?:rg|ripgrep|grep|fd|fdfind)$/i.test(name) && !literalSearch &&
++      !args.includes("--files") && !args.includes("-e") && operands === 1
++    if (recursive && (!operands || patternOnly || (name === "find" && args[0]?.startsWith("-")))) check(cwd, true, name)
++    if (literalSearch) return unresolved
++    // A simple parsed argv already distinguishes the executable from its
++    // operands and preserves spaces in quoted paths. Don't split it again.
++    if (linuxPath(cwd) && commands.length === 1 && !/[$`;&|<>()\r\n]/.test(command) &&
++        /^(?:find|rg|ripgrep|ls|tree|grep|fd|fdfind|du)$/.test(name)) return unresolved
++  }
++  // Also covers cmd /c, WSL, .NET and script strings where argv is opaque
++  // to the host shell. Never evaluate an expression to learn its value.
++  const fallback = (match: RegExpMatchArray) => {
++    const prefix = match[1]!
++    const quote = match[0][0]
++    if (quote === "'" || quote === '"') {
++      const start = match.index! + 1
++      const end = command.indexOf(quote, start)
++      const literal = end < 0 ? "" : command.slice(start, end)
++      if (literal.startsWith(prefix + " ") && !/[\r\n$`"';&|<>]|\s-/.test(literal)) {
++        check(absolute(literal, cwd))
++      }
++    }
++    // Keep checking the original candidate even when its display was extended.
++    check(absolute(prefix, cwd))
++  }
++  for (const match of command.matchAll(/(?:^|[\s"'`=(:,;|&])((?:[a-z]:|[\\/]{2}[^\\/\s]+[\\/][^\\/\s"'`]+|\/(?:mnt|cygdrive)\/[a-z]\b)[^"'`\s,;|&)]*)/gi))
++    fallback(match)
++  if (linuxPath(cwd)) {
++    for (const match of command.matchAll(/(?:^|[\s"'`=(:,;|&])(\/[^"'`\s,;|&)]*)/g))
++      fallback(match)
++  }
++  if (/(?:^|[\s"'(])[/\\](?=$|[\s"')*])/.test(command)) check(absolute("/", cwd))
++  if (!commands.length && /[$`]|%[^%]+%/.test(command)) unresolved ??= `dynamic path (${operation}; unresolved drive)`
++  return unresolved
++}
++
++function displayPath(file: string) {
++  return /^(?:[a-z]:\/|\/\/)/i.test(file) ? file.replaceAll("/", "\\") : file
++}
++
++export function driveScanWarning(directory: string, input: RequestLike, facts?: Facts): string | undefined {
++  if (input.action === "external_directory" || facts?.machine !== undefined || input.metadata?.unknownMachine !== undefined) return
++  const shell = input.action === "shell"
++  if (!shell && !(facts?.operations.includes("read") &&
++      (facts.access === "listing" || input.metadata?.filesystemReadScope === "recursive"))) return
++  const source = absolute(directory, "/")
++  // One fresh snapshot per candidate, shared by source and every target.
++  // Ordinary commands never read mountinfo; later scans see newly mounted disks.
++  let mounts: string[] | null | undefined
++  let origin: string | undefined
++  const destinations = new Map<string, string>()
++  const partials = new Set<string>()
++  const command = shell ? (typeof input.metadata?.unknownCommand === "string"
++    ? input.metadata.unknownCommand : input.resources.join(" ")) : ""
++  const operation = shell ? command.match(traversal)?.[0] ?? "shell"
++    : facts?.access === "listing" ? "directory listing" : input.action
++  let cross = false
++  let unresolved: string | undefined
++  const check = (file: string, recursive = false, action?: string) => {
++    if (mounts === undefined && linuxPath(source)) mounts = linuxMounts()
++    origin ??= volume(source, mounts)
++    const drive = volume(file, mounts)
++    const root = file.slice(drive === "/" ? 0 : drive.length)
++    const reason = `${action ?? operation}${recursive ? ", recursive" : ""}`
++    if (drive !== origin) cross = true
++    else if (root !== "" && !/^\/(?:\*.*)?$/.test(root)) {
++      // A recursive search may enter a child mount even when it starts
++      // on the project volume. A plain directory listing does not.
++      const child = recursive && mounts?.find(point => point.startsWith(file + "/"))
++      if (child) {
++        cross = true
++        destinations.set(child, `${reason}; mount under ${displayPath(file)}`)
++      } else if (mounts === null) {
++        unresolved = `${displayPath(file)} (${reason}; unresolved drive: mount table unavailable)`
++      }
++      return
++    }
++    // Volume identity decides policy. Keep the actual target for the prompt.
++    // The raw script fallback may match only the first word of a quoted path.
++    if (!action && shell && (destinations.has(file) || partials.has(file))) return
++    const space = file.indexOf(" ")
++    if (space !== -1) partials.add(file.slice(0, space))
++    const mount = linuxPath(drive) && drive !== "/" && drive !== file ? `; mount ${drive}` : ""
++    destinations.set(file, reason + mount)
++  }
++  if (shell) {
++    const m = input.metadata
++    const cwd = typeof m?.unknownCwd === "string" ? absolute(m.unknownCwd, source) : source
++    unresolved = shellTargets(command, String(m?.unknownShell ?? "powershell"), cwd, check) ?? unresolved
++  } else {
++    for (const target of facts!.paths) check(absolute(target, source), input.metadata?.filesystemReadScope === "recursive")
++  }
++  if (mounts === null) unresolved ??= "unresolved drive: mount table unavailable"
++  if (!destinations.size && !unresolved) return
++  const kind = cross ? "Cross-drive" : destinations.size ? "Whole-drive" : "Possible cross-drive"
++  const triggers = [...destinations].map(([file, reason]) => `${displayPath(file)} (${reason})`)
++  if (unresolved) triggers.push(unresolved)
++  const warning = `${kind} scan: ${displayPath(source)} -> ${triggers.join("; ")}`
++  // Reveal control and direction-changing characters without executing them.
++  return warning.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
++    char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
++}
+diff --git a/packages/core/src/personalize/shell-preflight.ts b/packages/core/src/personalize/shell-preflight.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c968b9d5f80e022264e844b69d31d7cc215e86ff
+--- /dev/null
++++ b/packages/core/src/personalize/shell-preflight.ts
+@@ -0,0 +1,63 @@
++import path from "node:path"
++import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
++import type { FileAccess } from "../file-access.js"
++import { scanPowerShell } from "../shell/scan.js"
++
++const guidance = "Local OS: Windows. Use native PowerShell and the supplied workdir. Skip startup probes and sh/Bash; go directly to the task or use a dedicated file tool."
++const posix = /^(?:sh|bash|dash|ash|zsh|ksh|fish|git-bash|busybox-sh)$/
++const program = (word: string) => path.win32.basename(word).replace(/\.exe$/i, "").toLowerCase()
++const probe = /^(?:pwd|gl|get-location|get-host|hostname|whoami|which|whereis|get-command|gcm|printenv|uname|systeminfo)$/
++const probeValue = /^\$(?:pwd|psversiontable|host|env:(?:shell|path|comspec|username|computername))\b/i
++
++// Match commands, not arbitrary occurrences in messages, grep patterns or filenames.
++// This is a retry guard, never a source of permission to execute anything.
++function blocked(words: readonly string[], depth: number): boolean {
++  const name = program(words[0] ?? "")
++  const args = words.slice(1)
++  if (posix.test(name) || probe.test(name)) return true
++  // PowerShell's `where` also filters pipelines; do not treat filter values as lookups.
++  if (name === "where" && (/\.exe$/i.test(words[0]) || /^(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?$/i.test(args[0]))) return true
++  if (name === "command" && args.includes("-v")) return true
++  if (/^(?:ls|dir|get-childitem|gci)$/.test(name)) {
++    if (args.every(arg => /^(?:-force|-name|-hidden|-file|-directory|-literalpath|-path|\.([\\/])?|\*|env:[\\/]?\*?|\/[ab])$/i.test(arg))) return true
++    if (name === "ls" && args.some(arg => /^-[alhtrfs]+$/i.test(arg))) return true
++  }
++  if (name === "start-process" || name === "start" || name === "saps") {
++    const file = args.findIndex(arg => /^-filepath$/i.test(arg))
++    return posix.test(program(file < 0 ? args[0] ?? "" : args[file + 1] ?? ""))
++  }
++  if (name === "wsl" || name === "env" || name === "busybox") {
++    let i = 0
++    while (i < args.length && /^(?:-d|--distribution|-u|--user|--cd)$/i.test(args[i])) i += 2
++    if (/^(?:--exec|-e|--|--shell-type=standard)$/.test(args[i])) i++
++    if (!args[i]) return true
++    const tool = program(args[i])
++    return posix.test(tool) || probe.test(tool) || tool === "ls"
++  }
++  if (/^(?:powershell|pwsh|cmd)$/.test(name)) {
++    const flag = args.findIndex(arg => /^(?:-command|-c|\/c|\/k)$/i.test(arg))
++    if (flag >= 0) return depth >= 3 || discovery(args.slice(flag + 1).join(" "), depth + 1)
++  }
++  return false
++}
++
++function discovery(command: string, depth = 0): boolean {
++  const start = command.trimStart()
++  // A task may set PATH for a build. A variable assignment is not a probe.
++  if (probeValue.test(start) && !/^\$[\w:]+\s*[+?]?=/.test(start)) return true
++  const parsed = scanPowerShell(command)
++  if (parsed.kind === "scanned") return parsed.commands.some(({ words, rawWords }) =>
++    blocked(words, depth) || (/^(?:echo|write-output|write-host)$/i.test(words[0]) &&
++      rawWords.slice(1).some(word => probeValue.test(word.replace(/^"/, "")))))
++  // Dynamic syntax can make the scanner opaque. Still reject a direct launch.
++  return blocked(command.trim().replace(/^&\s*/, "").split(/\s+/), depth)
++}
++
++export function shellPreflight(
++  invocation: Pick<ShellCreateBefore, "command" | "shell">,
++  target: Pick<FileAccess.Target, "machine" | "environment">,
++  platform: string = process.platform,
++): string | undefined {
++  if (platform !== "win32" || target.machine !== undefined || !target.environment.local) return
++  if (posix.test(program(invocation.shell)) || discovery(invocation.command)) return guidance
++}
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
 index f18c91372cda634a7bd566fc17f51d6bffa8c06f..cea40504c064a2fcbca3bb419878fe663729e75b 100644
 --- a/packages/client/src/promise/generated/types.ts
@@ -15789,43 +17019,46 @@ index 8806276f3527ba23970938caffea4586a6e3266b..96a0ca529a8c8f9b679fb4c463ff093d
 +      }
        editor.set(name, { ...server, timeout: { ...timeout, ...server.timeout } })
 diff --git a/packages/core/src/file-access.ts b/packages/core/src/file-access.ts
-index 336871eb98063a7da8f315baeaacbf817a77603b..25ddf99b2fe00967d7709dcd36a9ca2ca81184db 100644
+index ae6a8fdc96861f3d8483d7c99b2f9385bd6419e5..1d1c9f93e8a5e9ff1fea3da755d6107d04207177 100644
 --- a/packages/core/src/file-access.ts
 +++ b/packages/core/src/file-access.ts
-@@ -6,2 +6,3 @@ import { Global } from "@opencode/util/global"
- import { Array, Context, Effect, Layer, Schema } from "effect"
-+import { externalMetadata, filesystemReadMetadata } from "./personalize/filesystem-permission.js"
- import path from "path"
-@@ -387,3 +388,3 @@ const layer = Layer.effect(
+@@ -398,3 +398,3 @@ const layer = Layer.effect(
          ...item,
 -        ...(metadata === undefined ? {} : { metadata }),
 +        ...(metadata === undefined ? {} : { metadata: externalMetadata(item === request ? targets : warmed, metadata) }),
          ...Permission.invocation(context),
-@@ -439,7 +440,9 @@ const layer = Layer.effect(
+@@ -450,5 +450,7 @@ const layer = Layer.effect(
        // Filename recovery shares the directory approval, but checks the recovered file's own read rules.
 -      if (!sibling) yield* authorizeExternal([target], context)
 +      const metadata = yield* filesystemReadMetadata(target, environments)
 +      if (!sibling) yield* authorizeExternal([target], context, metadata)
-       yield* permission.assert({
-         action: "read",
-         resources: [target.resource],
-         save: [always(target)],
-+        metadata,
-         ...Permission.invocation(context),
+       yield* permission.assert(
+         {
++          metadata,
+           action: "read",
+@@ -463,6 +465,7 @@ const layer = Layer.effect(
+ 
+-    return Service.of({ locate, resolve, authorizeExternal, authorizeRead })
++    return Service.of(bindFileAccess({ locate, resolve, authorizeExternal, authorizeRead }, environments))
+   }),
+ )
+ 
++import { bindFileAccess, externalMetadata, filesystemReadMetadata } from "./personalize/filesystem-permission.js"
+ export const node = makeLocationNode({
 diff --git a/packages/core/src/file-write.ts b/packages/core/src/file-write.ts
-index 6474d6090ae35c011219b4936651cf9322129696..cd879f07109e552d31b5f03ee554fbab3d7535a4 100644
+index 2c5ceab2e2385d389ffe12eb4b5d68115c442628..e0a1fa3f112c4e14d0a131a35287f18c0a806802 100644
 --- a/packages/core/src/file-write.ts
 +++ b/packages/core/src/file-write.ts
 @@ -3,2 +3,3 @@ export * as FileWrite from "./file-write.js"
  import { makeLocationNode } from "@opencode/util/effect/app-node"
 +import { makeFileWritePermissions } from "./personalize/filesystem-permission.js"
  import type { FileDiff } from "@opencode/schema/file-diff"
-@@ -35,3 +36,3 @@ export interface Interface {
-     preview?: FileDiff.Info,
+@@ -37,3 +38,3 @@ export interface Interface {
+       | { readonly filepath: string; readonly diff: string; readonly files: ReadonlyArray<FileDiff.Info> },
 -  ) => Effect.Effect<void, Permission.Error | SessionErrors.NotFoundError>
 +  ) => Effect.Effect<void, Environment.Failed | Permission.Error | SessionErrors.NotFoundError>
    /** Write approved text, keeping an existing UTF-8 BOM, then format the file. */
-@@ -61,21 +62,3 @@ const layer = Layer.effect(
+@@ -97,10 +98,3 @@ const layer = Layer.effect(
  
 -    const target = Effect.fn("FileWrite.target")(function* (file: string, context: FileAccess.Invocation) {
 -      const target = yield* access.resolve({ path: file, kind: "file" })
@@ -15833,98 +17066,32 @@ index 6474d6090ae35c011219b4936651cf9322129696..cd879f07109e552d31b5f03ee554fbab
 -      return target
 -    })
 -
--    const authorize = Effect.fn("FileWrite.authorize")(function* (
--      target: FileAccess.Target,
--      context: FileAccess.Invocation,
--      preview?: FileDiff.Info,
--    ) {
--      yield* permission.assert({
--        action: "edit",
--        resources: [target.resource],
--        save: [FileAccess.always(target)],
--        metadata: preview ? { files: [preview] } : undefined,
--        ...Permission.invocation(context),
--      })
--    })
-+    const { target, authorize } = makeFileWritePermissions({ access, permission })
+-    const serviceAuthorize: Interface["authorize"] = (target, context, preview) =>
+-      authorize(permission, target, context, preview)
++    const { target, authorize: serviceAuthorize } = makeFileWritePermissions({ access, permission, authorize })
  
 diff --git a/packages/core/src/permission.ts b/packages/core/src/permission.ts
-index 97925518efec398397d221ca31d3616d1620fdc5..6fc78aca579e24e4f2d3c326760fbdd0c9365da0 100644
+index 994446db5ae3767b88be9379757c3e4c41583ce3..f09e796924894d341a17b3a7e5a1869c1512491e 100644
 --- a/packages/core/src/permission.ts
 +++ b/packages/core/src/permission.ts
-@@ -173,3 +173,3 @@ export interface Interface {
-   readonly allows: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
+@@ -194,3 +194,3 @@ export interface Interface {
+   readonly allows: (input: AssertInput, options?: AssertOptions) => Effect.Effect<boolean, SessionErrors.NotFoundError>
 -  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError>
 +  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError | PolicyError>
    readonly get: (id: ID) => Effect.Effect<Request | undefined>
-@@ -253,48 +253,17 @@ const layer = Layer.effect(
+@@ -294,3 +294,7 @@ const layer = Layer.effect(
  
--    const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
--      const statements = ManagedPolicy.statements(yield* config.entries())
--      const base = yield* configured(input.sessionID, input.agent)
--      if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
--        return { effect: "deny" as const, policy: base }
--      const policy = ManagedPolicy.toolPolicy(statements, input, options)
--      if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
--      const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
--      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
--      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
--      const event = yield* hooks.trigger("permission", "evaluate", {
--        sessionID: input.sessionID,
--        agent: input.agent,
--        action: input.action,
--        resources: input.resources,
--        metadata: input.metadata,
--        source: row(input.source),
--        effect,
--      })
--      const unattended = yield* Unattended
--      if (event.effect !== "deny" && policy?.effect === "ask") {
--        if (unattended === undefined)
--          return { effect: "ask" as const, message: event.message, policy: effective, required: true }
--        return {
--          effect: "deny" as const,
--          message: `Permission ${input.action} needs approval, and nobody is present to give it`,
--          policy: effective,
--        }
--      }
--      const save = saveDenied ? undefined : input.save
--      if (event.effect !== "ask" || unattended === undefined)
--        return { effect: event.effect, message: event.message, policy: effective, save }
--      // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
--      // rather than inheriting the pre-hook `allow` from `effective`.
--      const settled =
--        effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
--      if (
--        (effect === "ask" || input.resources.length > 0) &&
--        PermissionPolicy.evaluateAll(settled, input.action, input.resources, options) === "allow"
--      )
--        return { effect: "allow" as const, policy: effective }
--      return {
--        effect: "deny" as const,
--        message: `Permission ${input.action} needs approval, and nobody is present to give it`,
--        policy: effective,
--      }
-+    const evaluateInput = yield* createPermissionRuntime({
-+      pending, configured, savedPolicy, row, sessions, hooks, options,
-+      managed: (input) => Effect.map(config.entries(), (entries) => {
-+        const statements = ManagedPolicy.statements(entries)
-+        return { tool: ManagedPolicy.toolPolicy(statements, input, options), saveDenied: ManagedPolicy.saveDenied(statements, input, options) }
-+      }),
-+      duplicate: (requestID) => new AlreadyExistsError({ requestID }),
-+      unattended: Unattended,
-+      events: Permission.Event,
-+      makeID: () => ID.create(),
-+      missingSession: (sessionID) => new SessionErrors.NotFoundError({ sessionID }),
-+      missingRequest: (requestID) => new NotFoundError({ requestID }),
-+      invalidPolicy: (message) => new InvalidPolicyError({ message }),
-+      declined: () => new DeclinedError(),
-+      cancelled: () => new CancelledError(),
-     })
-@@ -491,3 +460,4 @@ function withoutUndefined(record: Record<string, unknown>): Record<string, unkno
+-    const evaluateInput = Effect.fnUntraced(function* (
++    const evaluateInput = yield* bindPermissionRuntime({
++      pending, configured, savedPolicy, row, sessions, hooks, options, resolveAliases, config,
++      ordinary: (input, aliases) => evaluateStock(input, undefined, aliases),
++    })
++    const evaluateStock = Effect.fnUntraced(function* (
+       input: AssertInput,
+@@ -580,3 +584,4 @@ function withoutUndefined(record: Record<string, unknown>): Record<string, unkno
  
 -export const node = makeLocationNode({
-+import { permissionNode, createPermissionRuntime, InvalidPolicyError, type PolicyError } from "./personalize/permission-runtime.js"
++import { permissionNode, bindPermissionRuntime, type PolicyError } from "./personalize/permission-runtime.js"
 +export const node = permissionNode(makeLocationNode, {
    service: Service,
 diff --git a/packages/core/src/tool/mcp.ts b/packages/core/src/tool/mcp.ts
@@ -15984,14 +17151,14 @@ index ef28a6c9e4215ca96371e112445bcccbbbdab417..27a12ca4d46d267d595d41694456d708
 +                metadata: { server: input.server, uri: input.uri, filesystemEffects: "unknown" },
                  ...Permission.invocation(context),
 diff --git a/packages/core/src/tool/plugin/patch.ts b/packages/core/src/tool/plugin/patch.ts
-index 963b691b2d50a015cb358878678695e7d2e6117e..c50561a6444dc426f21481b2a4008a41cdd5ad23 100644
+index ec9c3ec32e7922a27f0d7a922e4dc93f04a21268..f69b6507cf2b88c7e01c8dc386c06913d7ede149 100644
 --- a/packages/core/src/tool/plugin/patch.ts
 +++ b/packages/core/src/tool/plugin/patch.ts
-@@ -15,2 +15,3 @@ import { Patch } from "@opencode/util/patch"
+@@ -16,2 +16,3 @@ import { Patch } from "@opencode/util/patch"
  import { Permission } from "../../permission.js"
 +import { makePatchPermissions } from "../../personalize/patch-permission.js"
  import DESCRIPTION from "../patch.txt"
-@@ -102,14 +103,6 @@ export const Plugin = {
+@@ -103,14 +104,6 @@ export const Plugin = {
                const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
 -              const resolveTarget = Effect.fnUntraced(function* (value: string) {
 -                const target = yield* access.resolve({ path: value, kind: "file" })
@@ -16008,30 +17175,26 @@ index 963b691b2d50a015cb358878678695e7d2e6117e..c50561a6444dc426f21481b2a4008a41
 -                  const target = yield* resolveTarget(hunk.path)
 +                  const { target, resolveTarget } = yield* authorization.prepare(hunk)
                    const file = FileAccess.key(target)
-@@ -200,13 +193,3 @@ export const Plugin = {
+@@ -201,3 +194,3 @@ export const Plugin = {
                ])
--              yield* permission.assert({
--                action: "edit",
--                resources: [...new Set(targets.map((target) => target.resource))],
--                save: [...new Set(targets.map(FileAccess.always))],
--                metadata: {
--                  filepath: targets.map((target) => target.resource).join(", "),
--                  diff: patchFiles.map((file) => `${file.patch}\n`).join(""),
--                  files: patchFiles,
--                },
--                ...Permission.invocation(context),
--              })
-+              yield* authorization.assert(targets, patchFiles)
- 
+-              yield* FileWrite.authorize(permission, targets, context, {
++              yield* authorization.assert(FileWrite.authorize, {
+                 filepath: targets.map((target) => target.resource).join(", "),
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index 73d251978ec4668ae7e075c0ad2feae20c71271b..3f1dce2a56bfd7b2e5684f5879b68490019ef951 100644
+index ffe6c0068c856574e1efcc8401f37920a12e5bd5..cd83546e875620c0eb8c663bc77c76d41b27a271 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
-@@ -28,2 +28,3 @@ import { SessionSchema } from "../../session/schema.js"
+@@ -27,2 +27,4 @@ import { SessionSchema } from "../../session/schema.js"
  import { Shell } from "../../shell.js"
 +import { authorizeShellRequests } from "../../personalize/shell-permission.js"
++import { shellPreflight } from "../../personalize/shell-preflight.js"
  import { ShellPermissions } from "../../shell/permissions.js"
-@@ -500,7 +501,3 @@ export const Plugin = {
+@@ -459,2 +461,4 @@ export const Plugin = {
+     ) {
++      const blocked = shellPreflight(invocation, requested.target)
++      if (blocked) return yield* new ToolFailure({ message: blocked })
+       const workingDirectory = yield* currentWorkingDirectory
+@@ -485,7 +489,3 @@ export const Plugin = {
        })
 -      yield* Effect.forEach(
 -        requests,
@@ -16822,25 +17985,24 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 +    </view.Frame>
    )
 diff --git a/packages/core/src/bus.ts b/packages/core/src/bus.ts
-index 77fdeb9660b065ab2d0dc9c5d38c7b6cb1a59cda..a4663d30c29e0b9da918af5ddb05cb690ecb1a21 100644
+index a3b13b525e81ef273aba1e2f7f740570aa36ef7e..8f3117e94ffc83513f86ab04a8126a151a5c5a32 100644
 --- a/packages/core/src/bus.ts
 +++ b/packages/core/src/bus.ts
-@@ -19,2 +19,6 @@ import { SessionID } from "@opencode/schema/session-id"
+@@ -19,2 +19,5 @@ import { SessionID } from "@opencode/schema/session-id"
  import { AbsolutePath } from "@opencode/schema/schema"
 +import { acknowledgeCommit, makeCheckedPublisher, type CheckedBus } from "./personalize/checked-publication.js"
 +export type { CheckedPublishOptions } from "./personalize/checked-publication.js"
-+// Merge the separately implemented capability into the public service contract.
 +export interface Interface extends CheckedBus {}
  
-@@ -465,2 +469,3 @@ export function configured(options?: Options) {
+@@ -487,2 +490,3 @@ export function configured(options?: Options) {
                  if (committed) {
-+                  yield* acknowledgeCommit(event, committed.event)
++                  yield* acknowledgeCommit(items, committed.events)
                    committed.route()
-@@ -930,2 +935,6 @@ export function configured(options?: Options) {
+@@ -875,2 +879,6 @@ export function configured(options?: Options) {
            publish,
 +          ...yield* makeCheckedPublisher({
 +            listeners, locks: durableLocks, makePayload, aggregateID: requireAggregateID,
-+            commit: commitDurableEvent, live: pubsub.live, typed: pubsub.typed,
++            commit: commitDurableEvents, live: pubsub.live, typed: pubsub.typed,
 +          }),
            publishAll,
 diff --git a/packages/core/test/tool-patch.test.ts b/packages/core/test/tool-patch.test.ts
