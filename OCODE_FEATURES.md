@@ -83,6 +83,12 @@ was renamed. A source match is not a passing runtime test.
   and title pins, bootstrap wiring, typechecks, release tests and binary
   probes remain mandatory. Fallback requires a matching tested combination,
   not merely a previously green SHA. Never silently drop a conflicting file.
+- **2026-12-29, P02/P03:** Mandatory decisions use Allow once/Deny in
+  both TUIs, including same-ID updates and one-time policy refusals.
+  Preserve ordinary Custom, the original traversal keywords and real
+  drive warnings; quoted prose about recursion and PowerShell's
+  Where-Object filter do not by themselves signal a drive scan.
+  Coverage: permission-contract, service.node-suite and rendered permissions.
 - **2026-12-27, A03/P03/C01:** Use the runtime OS rather than discovering
   it by probing the environment. On local Windows, reject recognized cwd,
   unscoped directory, host and executable probes and sh/Bash launches in
