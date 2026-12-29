@@ -91,6 +91,8 @@ was renamed. A source match is not a passing runtime test.
 - **2026-12-29, P01/P02/P03/P06:** Full and Mini offer **SEA (this scan,
   session)** on confirmed and possible cross-drive warnings. It covers
   matching queued and future requests, not arbitrary commands or paths.
+  In Custom CRUD, type `SEA` alone for the same `Scan=SEA` decision.
+  Do not combine it with directory rules or use it in an ordinary CRUD prompt.
   Whole-drive, protected and mandatory decisions remain once/deny;
   unattended scans stay blocked. Custom CRUD is separate: `1:R=S* 2:U=D`
   targets the numbered directories; unnumbered rules apply to all.

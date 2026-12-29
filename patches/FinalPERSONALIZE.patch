@@ -5058,10 +5058,10 @@ index 0000000000000000000000000000000000000000..be571dad220619ee911a0b9c726bd4b8
 +})
 diff --git a/.personalize/permission-contract.test.mjs b/.personalize/permission-contract.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..53e3e451b426df67901aabdaa0cf7a1182dca21f
+index 0000000000000000000000000000000000000000..433dac278a9cbc08157e5ae0ed12acf22b40f3cc
 --- /dev/null
 +++ b/.personalize/permission-contract.test.mjs
-@@ -0,0 +1,1164 @@
+@@ -0,0 +1,1186 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, existsSync } from "node:fs"
 +import { stripTypeScriptTypes } from "node:module"
@@ -5407,6 +5407,28 @@ index 0000000000000000000000000000000000000000..53e3e451b426df67901aabdaa0cf7a11
 +  }
 +  const plain = createPermissionController(ordinary, { send: () => assert.fail("not a scan") })
 +  assert.equal(plain.submit(reply), false)
++})
++
++test("bare SEA in the scan editor is a single scan decision, never a directory or ordinary shell grant", async () => {
++  const ordinary = unknown()
++  const sent = []
++  for (const driveScanKind of ["possible", "cross"]) {
++    const request = { ...ordinary, metadata: { ...ordinary.metadata, driveScanKind, driveScanWarning: "warning",
++      unknownCwd: "D:/work", unknownCommand: "gci -Recurse $path", unknownShell: "powershell.exe" } }
++    const controller = createPermissionController(request, { send: ({ decision }) => sent.push(decision) })
++    controller.open("policy")
++    for (const text of ["SEA R=S*", "R=S SEA", "1:SEA", "SEA*", "Unknown= SEA", "SEA Whole="])
++      assert.equal(controller.submitPolicy(text), false, text)
++    assert.equal(controller.submitPolicy("  sEa  "), true)
++    await flush()
++    assert.equal(controller.getState().status, "awaiting-event")
++    assert.equal(controller.submitPolicy("SEA"), false)
++    assert.ok(policy.policyError("SEA", true, { ...request, metadata: { ...request.metadata, required: true } }))
++    assert.ok(policy.policyError("SEA", true, { ...request, metadata: { ...request.metadata, driveScanKind: "whole" } }))
++  }
++  assert.deepEqual(sent, Array(2).fill({ scope: "session", policy: "Scan=SEA" }))
++  assert.ok(policy.policyError("SEA", true, ordinary))
++  assert.ok(policy.policyError("SEA", false, request()))
 +})
 +
 +test("only a classified single recursive read can omit CRUD; directory indices are local to the request", () => {
@@ -10867,11 +10889,11 @@ index 0000000000000000000000000000000000000000..755e058666088c4e10eda3e9cdc9bc28
 +export type Reply = typeof Reply.Type
 diff --git a/packages/schema/src/personalize/permission-controller.ts b/packages/schema/src/personalize/permission-controller.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..45144b35b9486bb21b1099ae4880831b375e7652
+index 0000000000000000000000000000000000000000..fe46202d0e93c0532cd77dc38cf4b939800c3532
 --- /dev/null
 +++ b/packages/schema/src/personalize/permission-controller.ts
 @@ -0,0 +1,154 @@
-+import { choices, driveOnceError, isPolicyReply, managedOnceError, onceChoices, oneTime, policyDraft, policyError, scanApproval, unknownShell, type Choice, type RequestLike } from "./permission-policy.js"
++import { choices, driveOnceError, isPolicyReply, managedOnceError, onceChoices, oneTime, policyDraft, policyError, scanApproval, sessionScan, unknownShell, type Choice, type RequestLike } from "./permission-policy.js"
 +
 +/** Kept independent of the generated client, whose stock reply type lacks policy. */
 +export type CompactPolicy = { readonly scope: "session"; readonly policy: string }
@@ -10936,7 +10958,7 @@ index 0000000000000000000000000000000000000000..45144b35b9486bb21b1099ae4880831b
 +        publish({ ...state, error })
 +        return false
 +      }
-+      decision = { scope: "session", policy: decision.policy.trim() }
++      decision = { scope: "session", policy: approvesScan ? "Scan=SEA" : decision.policy.trim() }
 +    }
 +    const reply: PermissionReply = {
 +      sessionID: state.request.sessionID,
@@ -11015,7 +11037,7 @@ index 0000000000000000000000000000000000000000..45144b35b9486bb21b1099ae4880831b
 +    submit,
 +    submitPolicy(text = state.message) {
 +      if (disposed || state.status !== "idle" || state.stage !== "policy") return false
-+      const policy = policyDraft(text, unknownShell(state.request))
++      const policy = policyDraft(text, unknownShell(state.request) && !sessionScan(state.request))
 +      if (policy) return submit({ scope: "session", policy })
 +      publish({ ...state, stage: "permission", message: "", error: undefined })
 +      return false
@@ -11027,10 +11049,10 @@ index 0000000000000000000000000000000000000000..45144b35b9486bb21b1099ae4880831b
 +}
 diff --git a/packages/schema/src/personalize/permission-policy.ts b/packages/schema/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..adfe4a2a6a69411e171ec1ac9ca6953875c2f9db
+index 0000000000000000000000000000000000000000..b8a528311a9468f04e55ad04f447fc80d8212b03
 --- /dev/null
 +++ b/packages/schema/src/personalize/permission-policy.ts
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,376 @@
 +import { parsePermissionShorthand, type FilesystemDecision } from "../permission-shorthand.js"
 +import { executableInvocations, singleExecutableScope } from "./single-executable.js"
 +import { zipEntryRead } from "./zip-entry-read.js"
@@ -11263,7 +11285,9 @@ index 0000000000000000000000000000000000000000..adfe4a2a6a69411e171ec1ac9ca69538
 +export function scanApproval(text: string, request: RequestLike) {
 +  if (!sessionScan(request) || oneTime(request)) return false
 +  const rule = orderScopeLetters(text.trim())
-+  return /^scan=sea$/i.test(rule) || (unknownShell(request) && /^(?:unknown|whole)=sea$/i.test(rule))
++  // The scan editor advertises SEA. Match the whole input, never a token
++  // inside a CRUD rule or a general command approval.
++  return /^(?:scan=)?sea$/i.test(rule) || (unknownShell(request) && /^(?:unknown|whole)=sea$/i.test(rule))
 +}
 +
 +/** Index only the directories from the server's pending request. No client paths. */
@@ -11358,10 +11382,10 @@ index 0000000000000000000000000000000000000000..adfe4a2a6a69411e171ec1ac9ca69538
 +    const scan = sessionScan(request)
 +    return {
 +      ...filesystemEditor,
-+      placeholder: multiple ? "1:R=S* 2:U=D" : filesystemEditor.placeholder,
++      placeholder: (scan ? "SEA or " : "") + (multiple ? "1:R=S* 2:U=D" : filesystemEditor.placeholder),
 +      hint: [
 +        ...(multiple ? ["Prefix each rule with its directory number: 1:R=S* 2:U=D. Unnumbered rules apply to all."] : []),
-+        ...(scan ? ["CRUD configures the listed directories only. Approve the scan separately with Allow once or SEA."] : []),
++        ...(scan ? ["Type SEA alone to approve this scan for the session. CRUD changes directory permissions only."] : []),
 +        scan ? "S session · D deny · * recursive" : filesystemEditor.hint,
 +      ].join(" "),
 +    }
@@ -12252,10 +12276,10 @@ index 0000000000000000000000000000000000000000..41ef2c806a00b84bec9048603b654d6b
 +})
 diff --git a/packages/tui/test/personalize-permission-render.test.tsx b/packages/tui/test/personalize-permission-render.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..d2ef6510482a54bf9ca81887c2bf23737cc7d76f
+index 0000000000000000000000000000000000000000..80424399c0ee20ef6f92451db3a3bff3d1baad2e
 --- /dev/null
 +++ b/packages/tui/test/personalize-permission-render.test.tsx
-@@ -0,0 +1,577 @@
+@@ -0,0 +1,583 @@
 +/** @jsxImportSource @opentui/solid */
 +import { expect, test } from "bun:test"
 +import { testRender } from "@opentui/solid"
@@ -12501,7 +12525,7 @@ index 0000000000000000000000000000000000000000..d2ef6510482a54bf9ca81887c2bf2373
 +
 +for (const surface of ["full", "mini"] as const) {
 +  for (const kind of ["cross", "possible"] as const) {
-+    test(`${surface}: ${kind} warning offers and sends SEA for the scan`, async () => {
++    for (const via of ["button", "editor"] as const) test(`${surface}: ${kind} warning sends SEA via ${via}`, async () => {
 +      await using state = await tmpdir()
 +      const shell = request("per_scan")
 +      const warning = kind === "cross" ? "Cross-drive scan: D:\\work -> X:\\data (gci, recursive)"
@@ -12519,6 +12543,12 @@ index 0000000000000000000000000000000000000000..d2ef6510482a54bf9ca81887c2bf2373
 +        expect(frame).toContain("Deny")
 +        expect(frame).not.toMatch(/Always|Unknown=All|only read recursive/)
 +        view.app.mockInput.pressArrow("right")
++        if (via === "editor") {
++          view.app.mockInput.pressArrow("right")
++          await view.enter()
++          expect(await view.frame()).toContain("Type SEA alone")
++          await view.type("SEA")
++        }
 +        await view.enter()
 +        await view.app.waitFor(() => view.sent.length === 1)
 +        expect(view.sent[0]).toMatchObject({ requestID: shell.id, decision: { scope: "session", policy: "Scan=SEA" } })
@@ -13799,7 +13829,7 @@ index 0000000000000000000000000000000000000000..a5cdd2a48ace9700c790b0fa0698b685
 +}
 diff --git a/packages/core/test/permission/service.node-suite.mjs b/packages/core/test/permission/service.node-suite.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..52bb40256db5a2e3dd7ab1006a014033f6f1b25b
+index 0000000000000000000000000000000000000000..d922fcd57938de5c0c0c979198c7a9db5944603b
 --- /dev/null
 +++ b/packages/core/test/permission/service.node-suite.mjs
 @@ -0,0 +1,1040 @@
@@ -14265,7 +14295,7 @@ index 0000000000000000000000000000000000000000..52bb40256db5a2e3dd7ab1006a014033
 +    yield* Fiber.join(local.fiber)
 +    for (const [command, kind, policy] of [
 +      ["rg needle X:/docs", "cross", "Unknown=SEA"],
-+      ["Get-ChildItem -Recurse $path", "possible", "Scan=SEA"],
++      ["Get-ChildItem -Recurse $path", "possible", "SEA"],
 +      ["Get-PSDrive | ForEach-Object { gci $_.Root -Recurse }", "possible", "Scan=SEA"],
 +      ["gci X:/data -Recurse; Move-Item a b", "cross", "Whole=SEA"],
 +    ]) {
@@ -14373,7 +14403,7 @@ index 0000000000000000000000000000000000000000..52bb40256db5a2e3dd7ab1006a014033
 +    assert.equal((yield* service.ask(input(id, "update", ["X:/one/a"]))).effect, "deny")
 +    assert.equal((yield* service.ask(input(id, "update", ["Y:/two/a"]))).effect, "allow")
 +    assert.equal(yield* service.allows(input(id, "update", ["Y:/other/a"])), false)
-+    yield* apply("Scan=SEA")
++    yield* apply(" sea ")
 +    yield* Fiber.join(item.fiber)
 +    assert.equal(yield* service.allows({ ...input(id, "read", paths), access: "listing", directories: paths }), true)
 +  }), isolated)
