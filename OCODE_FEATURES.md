@@ -83,6 +83,14 @@ was renamed. A source match is not a passing runtime test.
   and title pins, bootstrap wiring, typechecks, release tests and binary
   probes remain mandatory. Fallback requires a matching tested combination,
   not merely a previously green SHA. Never silently drop a conflicting file.
+- **2026-12-29, P01/P02/P03/P06:** Full and Mini offer **SEA (this scan,
+  session)** on confirmed and possible cross-drive warnings. It covers
+  matching queued and future requests, not arbitrary commands or paths.
+  Whole-drive, protected and mandatory decisions remain once/deny;
+  unattended scans stay blocked. Custom CRUD is separate: `1:R=S* 2:U=D`
+  targets the numbered directories; unnumbered rules apply to all.
+  Git object listings, executable locations and separator normalization
+  are not scan targets. Real traversals in the same script still count.
 - **2026-12-29, P02/P03:** Mandatory decisions use Allow once/Deny in
   both TUIs, including same-ID updates and one-time policy refusals.
   Preserve ordinary Custom, the original traversal keywords and real
@@ -104,12 +112,12 @@ was renamed. A source match is not a passing runtime test.
   `/proc/self/mountinfo` snapshot for each candidate scan. Match the nearest
   mount by path component, including bind mounts and escaped names. A
   recursive search can cross a child mount even if its starting directory
-  is local. Unknown mount data requires fresh approval. No target probes.
+  is local. Unknown mount data triggers a possible-scan warning. No target probes.
   See `drive-scan.ts`, `permission-contract.test.mjs` and
   `personalize.integration.test.ts`.
 - **2026-12-27, P01/P02/P03/P06:** Directory listings, recursive searches
-  and recognized shell scans across drives or at a drive root require a
-  fresh Once/Deny decision, independent of saved approvals. Full and mini
+  and recognized shell scans across drives or at a drive root cannot
+  inherit ordinary saved approvals. See the Dec 29 SEA update. Full and mini
   prompts identify the location and target drive. Unattended scans are
   denied. The guard uses lexical paths and shell syntax, not OS monitoring;
   it cannot discover every computed path or filesystem link. See
