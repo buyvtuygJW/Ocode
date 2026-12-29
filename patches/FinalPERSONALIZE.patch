@@ -7091,10 +7091,10 @@ index 0000000000000000000000000000000000000000..5c881150f969edeba72806edaf08f075
 +}
 diff --git a/packages/core/src/personalize/permission-policy.ts b/packages/core/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0b465c4e37726483173bd33c40816812913d0b93
+index 0000000000000000000000000000000000000000..d51a54c4cff9056a9cff7f919b6271a244a40070
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-policy.ts
-@@ -0,0 +1,730 @@
+@@ -0,0 +1,743 @@
 +import { createHash } from "node:crypto"
 +import path from "node:path"
 +import { eq } from "drizzle-orm"
@@ -7167,6 +7167,12 @@ index 0000000000000000000000000000000000000000..0b465c4e37726483173bd33c40816812
 +  ) => Effect.Effect<void, Missing | Invalid | CorePermission.NotFoundError>
 +}
 +
++/** Older upstreams returned the policy directly, before /btw side threads. */
++export type Configuration = PermissionPolicy.Policy | {
++  readonly policy: PermissionPolicy.Policy
++  readonly side: boolean
++}
++
 +export interface Dependencies {
 +  readonly options?: PermissionPolicy.EvaluateOptions
 +  readonly ordinary: (input: Input, aliases: Pending["aliases"]) =>
@@ -7179,7 +7185,7 @@ index 0000000000000000000000000000000000000000..0b465c4e37726483173bd33c40816812
 +  readonly invalidPolicy: (message: string) => Invalid
 +  readonly missingRequest: (id: Request["id"]) => CorePermission.NotFoundError
 +  /** Keep upstream policies opaque: flattening loses restrict/fallback semantics. */
-+  readonly configured: (input: Input) => Effect.Effect<PermissionPolicy.Policy, Missing>
++  readonly configured: (input: Input) => Effect.Effect<Configuration, Missing>
 +  readonly savedPolicy: () => Effect.Effect<PermissionPolicy.Policy>
 +  /** Invoke the stock permission.evaluate hook, including upstream row mapping. */
 +  readonly evaluateEvent: (input: Input, effect: EffectValue, sourceIsRow: boolean) =>
@@ -7424,11 +7430,10 @@ index 0000000000000000000000000000000000000000..0b465c4e37726483173bd33c40816812
 +    scan?: string
 +  }
 +  const evaluateOwned = Effect.fnUntraced(function* (
-+    blockSave: boolean, input: Input, evaluation: Dependencies["options"], consume = false, sourceIsRow = false, selected: readonly SessionGrant.Grant[] = [],
++    base: PermissionPolicy.Policy, blockSave: boolean, input: Input, evaluation: Dependencies["options"], consume = false, sourceIsRow = false, selected: readonly SessionGrant.Grant[] = [],
 +    preview?: Preview,
 +  ) {
 +    const { grants: prospective, entitlements = onceListings, project, scan: proposedScan } = preview ?? {}
-+    const base = yield* deps.configured(input)
 +    if (PermissionPolicy.evaluateAll(base, input.action, input.resources, evaluation) === "deny")
 +      return { effect: "deny", policy: base } satisfies Decision
 +    const stored = yield* sessionGrants(input.sessionID)
@@ -7570,12 +7575,20 @@ index 0000000000000000000000000000000000000000..0b465c4e37726483173bd33c40816812
 +        !(sourceIsRow && input.source) && (yield* sessionGrants(input.sessionID))) {
 +      return yield* deps.ordinary(input, aliases)
 +    }
++    const configuration = yield* deps.configured(input)
++    const base = "side" in configuration ? configuration.policy : configuration
++    if ("side" in configuration && configuration.side) {
++      // Stock owns side-thread refusals, including those not represented by
++      // policy rules. Its allow must still pass CRUD, scan and private checks.
++      const stock = yield* deps.ordinary(input, aliases)
++      if (stock.effect === "deny") return stock
++    }
 +    const managed = yield* deps.managed(input, evaluation)
-+    if (managed.tool?.effect === "deny") return { effect: "deny" as const, policy: yield* deps.configured(input), message: managed.tool.message }
++    if (managed.tool?.effect === "deny") return { effect: "deny" as const, policy: base, message: managed.tool.message }
 +    const required = managed.tool?.effect === "ask" || protectedRequest ||
 +      (managed.saveDenied && !!(scan || facts || unknownShell(input))) ||
 +      (scan && typeof input.metadata?.driveScanBoundary !== "string")
-+    const result = yield* evaluateOwned(managed.saveDenied, input, evaluation, consume && !required, sourceIsRow, selected, preview)
++    const result = yield* evaluateOwned(base, managed.saveDenied, input, evaluation, consume && !required, sourceIsRow, selected, preview)
 +    if (result.effect === "deny") return result
 +    // A managed no-save rule suppresses replay of owned grants, too. Ordinary
 +    // configured allows remain usable; a protected grant needs a fresh reply.
@@ -7827,7 +7840,7 @@ index 0000000000000000000000000000000000000000..0b465c4e37726483173bd33c40816812
 +}
 diff --git a/packages/core/src/personalize/permission-runtime.ts b/packages/core/src/personalize/permission-runtime.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..632714ff6e6a4d5569d640e883a6c83d0fe2bacb
+index 0000000000000000000000000000000000000000..371529e494d9b8c12d370eef2a69cc852a191ec1
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-runtime.ts
 @@ -0,0 +1,528 @@
@@ -7844,7 +7857,7 @@ index 0000000000000000000000000000000000000000..632714ff6e6a4d5569d640e883a6c83d
 +import type { PluginHooks } from "../plugin/hooks.js"
 +import type { PermissionPolicy } from "../permission/policy.js"
 +import { SessionGrant } from "../permission/session-grant.js"
-+import { makePermissionPolicy, type Dependencies, type Pending } from "./permission-policy"
++import { makePermissionPolicy, type Configuration, type Dependencies, type Pending } from "./permission-policy"
 +import { CurrentPermission, PatchApproval, ProjectApprovalAction } from "./permission-hook"
 +import { PermissionBinding } from "./permission-node.js"
 +import { driveScan } from "./drive-scan.js"
@@ -7873,7 +7886,7 @@ index 0000000000000000000000000000000000000000..632714ff6e6a4d5569d640e883a6c83d
 +export interface ConnectOptions {
 +  readonly pending: Map<Request["id"], PendingEntry>
 +  readonly configured: (sessionID: Request["sessionID"], agent?: Input["agent"]) =>
-+    Effect.Effect<PermissionPolicy.Policy, SessionErrors.NotFoundError>
++    Effect.Effect<Configuration, SessionErrors.NotFoundError>
 +  readonly savedPolicy: () => Effect.Effect<PermissionPolicy.Policy>
 +  readonly row: (source: Input["source"]) => Input["source"]
 +  readonly managed: Dependencies["managed"]
@@ -11997,10 +12010,10 @@ index 0000000000000000000000000000000000000000..e16db27247234141aecda8d7dc2ff56d
 +}
 diff --git a/packages/tui/src/personalize/permission-view.tsx b/packages/tui/src/personalize/permission-view.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..3a4b9321aa7416a22e9e12235be15ff1be2ab837
+index 0000000000000000000000000000000000000000..72271c4e9d4fde8b51390f96dec4eb9916adeb7a
 --- /dev/null
 +++ b/packages/tui/src/personalize/permission-view.tsx
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,168 @@
 +import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 +import type { TextareaRenderable } from "@opentui/core"
 +import type { PermissionRequest } from "@opencode/client"
@@ -12009,7 +12022,7 @@ index 0000000000000000000000000000000000000000..3a4b9321aa7416a22e9e12235be15ff1
 +import { createPolicyInput } from "./policy-input"
 +import { CommandPreview } from "./command-preview"
 +import { PairedPatchQuestion } from "./paired-patch-question"
-+import { useData } from "../context/data"
++import type { useData } from "../context/data"
 +import { usePathFormatter } from "../context/path-format"
 +import { useTheme } from "../context/theme"
 +import { useToast } from "../ui/toast"
@@ -12018,7 +12031,7 @@ index 0000000000000000000000000000000000000000..3a4b9321aa7416a22e9e12235be15ff1
 +import { Keymap } from "../context/keymap"
 +import { permissionAlwaysLines, permissionOptionLabel } from "../util/permission"
 +import { SplitBorder } from "../ui/border"
-+import type { SessionQuestion, permissionSemanticLabel } from "../routes/session/permission"
++import type { SessionQuestion } from "../routes/session/permission"
 +
 +/** Own only decision state/navigation. Stock renders request details and diffs. */
 +export function createPermissionView(
@@ -12026,10 +12039,10 @@ index 0000000000000000000000000000000000000000..3a4b9321aa7416a22e9e12235be15ff1
 +  stock: {
 +    Question: typeof SessionQuestion
 +    Reject: (props: { action: string; instance: string; onConfirm: (text: string) => void; onCancel: () => void }) => JSX.Element
-+    label: typeof permissionSemanticLabel
++    data: ReturnType<typeof useData>
 +  },
 +) {
-+  const data = useData()
++  const { data } = stock
 +  const pathFormatter = usePathFormatter()
 +  const theme = useTheme()
 +  const toast = useToast()
@@ -12055,7 +12068,9 @@ index 0000000000000000000000000000000000000000..3a4b9321aa7416a22e9e12235be15ff1
 +    return { input: undefined, metadata: undefined }
 +  })
 +  const open = (stage: "permission" | "reject" | "policy") => { if (!busy()) controller.open(stage) }
-+  function Frame(input: { children: () => JSX.Element }) {
++  // Leave the stock question's title, origin header and layout props at the
++  // call site. Only its decision controls and permission details are adapted.
++  function Frame(input: { children: (render: typeof Question) => JSX.Element }) {
 +    return (
 +      <Show when={JSON.stringify([props.request.sessionID, props.request.id, required(), props.request.metadata?.driveScanBoundary])} keyed>
 +        {(_identity) => (
@@ -12074,20 +12089,22 @@ index 0000000000000000000000000000000000000000..3a4b9321aa7416a22e9e12235be15ff1
 +              </Show>
 +            </box>
 +          }>
-+            {input.children()}
++            {input.children(Question)}
 +          </Show>
 +        )}
 +      </Show>
 +    )
 +  }
-+  function question(input: { header: JSX.Element; body: () => JSX.Element; title?: string }) {
++  function Question(input: {
++    title: string; instance: string; semanticLabel?: string; width?: number
++    header: JSX.Element; body: () => JSX.Element
++  }) {
 +    if (typeof props.request.metadata?.patchPair === "string") return <PairedPatchQuestion
-+      request={props.request} Question={stock.Question} PolicyInput={PolicyInput}
++      request={props.request} width={input.width} Question={stock.Question} PolicyInput={PolicyInput}
 +      pending={() => data.session.permission.list(props.request.sessionID) ?? []}
 +      send={reply => data.session.permission.reply(reply)} report={error => toast.error(error)} />
 +    return (
-+      <stock.Question title="Permission required" semanticLabel={stock.label(props.request.action, input.title)}
-+        instance={props.request.id} escapeKey="reject" fullscreen
++      <stock.Question {...input} escapeKey="reject" fullscreen
 +        header={<box flexDirection="column">
 +          {input.header}
 +          <Show when={typeof props.request.metadata?.driveScanWarning === "string"}>
@@ -12124,7 +12141,7 @@ index 0000000000000000000000000000000000000000..3a4b9321aa7416a22e9e12235be15ff1
 +        }} />
 +    )
 +  }
-+  return { source, pathFormatter, Frame, question }
++  return { source, pathFormatter, Frame }
 +}
 +
 +function PolicyInput(props: {
@@ -13782,10 +13799,10 @@ index 0000000000000000000000000000000000000000..a5cdd2a48ace9700c790b0fa0698b685
 +}
 diff --git a/packages/core/test/permission/service.node-suite.mjs b/packages/core/test/permission/service.node-suite.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3b3d5daded20cd4504ca883f71bb76e76afbfe92
+index 0000000000000000000000000000000000000000..52bb40256db5a2e3dd7ab1006a014033f6f1b25b
 --- /dev/null
 +++ b/packages/core/test/permission/service.node-suite.mjs
-@@ -0,0 +1,1015 @@
+@@ -0,0 +1,1040 @@
 +// Executed by service.node.test.mjs in Node, including during Bun discovery.
 +import { test } from "node:test"
 +import assert from "node:assert/strict"
@@ -13843,7 +13860,7 @@ index 0000000000000000000000000000000000000000..3b3d5daded20cd4504ca883f71bb76e7
 +  },
 +})
 +const { Effect, Layer, Fiber, Exit } = await import("effect")
-+const { fixture, PluginHooks } = await import("./service-fixture.mjs")
++const { fixture, PluginHooks, SessionStore } = await import("./service-fixture.mjs")
 +const { SessionTable } = await import(new URL("core/src/session/sql.ts", root))
 +const { EventSequenceTable } = await import(new URL("core/src/event/sql.ts", root))
 +const Permission = await import(new URL("core/src/permission.ts", root))
@@ -13872,6 +13889,31 @@ index 0000000000000000000000000000000000000000..3b3d5daded20cd4504ca883f71bb76e7
 +    yield* Effect.yieldNow
 +  }
 +})
++
++// Older release targets have neither /btw nor SessionStore.sideParent.
++if (existsSync(new URL("core/src/session/side.ts", root))) {
++  test("a side thread cannot inherit edit authorization from family CRUD grants", async () => {
++    const isolated = fixture(SessionTable, EventSequenceTable)
++    const main = "ses_main_edit"
++    const side = "ses_side_edit"
++    isolated.add(main)
++    isolated.add(side, main)
++    isolated.records.get(side).fork = { sessionID: main }
++    const store = isolated.services.find(([key]) => key === SessionStore.Service)[1]
++    store.sideParent = id => Effect.succeed(id === side ? main : undefined)
++    const edit = id => ({ ...input(id, "update"), directories: ["D:/Data/Project/deep"] })
++    await run(Effect.gen(function* () {
++      const service = yield* Permission.Service
++      const first = yield* pending(service, edit(main))
++      yield* service.reply({ requestID: first.request.id, reply: { scope: "session", policy: "U=S*" } })
++      yield* Fiber.join(first.fiber)
++      assert.equal(yield* service.allows(edit(main)), true)
++      assert.equal(yield* service.allows(edit(side)), false)
++      assert.equal((yield* service.ask(edit(side))).effect, "deny")
++      assert.equal((yield* service.list()).length, 0)
++    }), isolated)
++  })
++}
 +
 +test("nested UI rows are mapped exactly once during registration and policy rechecks", async () => {
 +  const root = "ses_nested_rows"
@@ -16246,10 +16288,10 @@ index 0000000000000000000000000000000000000000..acf1fd60864a93c1774bdc43a4ae19c1
 +}
 diff --git a/packages/tui/src/personalize/paired-patch-question.tsx b/packages/tui/src/personalize/paired-patch-question.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..0ecc3cd658669c05117bb8d6e2a5422590a6e0f9
+index 0000000000000000000000000000000000000000..13db04585e670819ece461bf732ffe4e9c631c89
 --- /dev/null
 +++ b/packages/tui/src/personalize/paired-patch-question.tsx
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,154 @@
 +/** @jsxImportSource @opentui/solid */
 +import { createMemo, createSignal, For, Index, Show, type JSX } from "solid-js"
 +import type { PermissionRequest } from "@opencode/client"
@@ -16268,6 +16310,7 @@ index 0000000000000000000000000000000000000000..0ecc3cd658669c05117bb8d6e2a54225
 +
 +export function PairedPatchQuestion(props: {
 +  request: PermissionRequest
++  width?: number
 +  pending: () => readonly PermissionRequest[]
 +  send: (reply: PatchReply) => Promise<unknown>
 +  report: (error: unknown) => void
@@ -16375,7 +16418,7 @@ index 0000000000000000000000000000000000000000..0ecc3cd658669c05117bb8d6e2a54225
 +      }} />
 +  </box>}>
 +    <Show when={current() + ":" + Object.keys(opts()).join(",")} keyed>{(_row) =>
-+      <props.Question title="External patch permission" instance={props.request.id} options={opts()} escapeKey="reject" fullscreen
++      <props.Question {...{ width: props.width }} title="External patch permission" instance={props.request.id} options={opts()} escapeKey="reject" fullscreen
 +        header={<box flexDirection="column" flexShrink={0}>
 +          <text fg={theme.text.feedback.warning.base}>Proposed {operation()} outside workspace</text>
 +          <For each={["outside", "file"] as const}>{row => <Show when={rows()[row]}>
@@ -18539,10 +18582,10 @@ index 1741b5996ffe860cb8f0e4fd659f36d9962f0db7..07ec9534f1290dd6c6ca833d750338a4
 +    </view.Frame>
    )
 diff --git a/packages/tui/src/routes/session/permission.tsx b/packages/tui/src/routes/session/permission.tsx
-index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3cc26e2475 100644
+index b02be521ae51b68d92f0aeb4662906d357c57811..e4b585c928a9e5d1120333d8e9bf8ecf30a1e912 100644
 --- a/packages/tui/src/routes/session/permission.tsx
 +++ b/packages/tui/src/routes/session/permission.tsx
-@@ -1,22 +1,18 @@
+@@ -1,22 +1,19 @@
  import { createStore } from "solid-js/store"
 -import { createMemo, For, Match, Show, Switch } from "solid-js"
 +import { createMemo, For, Show } from "solid-js"
@@ -18554,7 +18597,7 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 +import type { PermissionRequest } from "@opencode/client"
 +import { createPermissionView } from "../../personalize/permission-view"
  import { SplitBorder } from "../../ui/border"
--import { useData } from "../../context/data"
+ import { useData } from "../../context/data"
  import { filetype } from "../../util/filetype"
 -import { permissionAlwaysLines, permissionOptionLabel, permissionPresentation } from "../../util/permission"
 +import { permissionPresentation } from "../../util/permission"
@@ -18569,9 +18612,8 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 -
 -type PermissionStage = "permission" | "reject"
  
-@@ -114,46 +110,10 @@ function EditBody(props: { file?: string; diff?: string; patch?: string }) {
- export function PermissionPrompt(props: { request: PermissionRequest; directory?: string }) {
--  const data = useData()
+@@ -115,45 +112,10 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
+   const data = useData()
 -  const toast = useToast()
 -  const [store, setStore] = createStore({
 -    stage: "permission" as PermissionStage,
@@ -18591,7 +18633,7 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 -    return { input: undefined, metadata: undefined }
 -  })
 -
-+  const view = createPermissionView(props, { Question: SessionQuestion, Reject: RejectPrompt, label: permissionSemanticLabel })
++  const view = createPermissionView(props, { Question: SessionQuestion, Reject: RejectPrompt, data })
 +  const pathFormatter = view.pathFormatter
 +  const source = view.source
    const theme = useTheme()
@@ -18619,16 +18661,10 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 -      <Match when={store.stage === "permission"}>
 -        {(() => {
 +    <view.Frame>
-+        {() => {
++        {(SessionQuestion) => {
            const current = permissionPresentation(
-@@ -217,50 +177,5 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
- 
--          const body = (
--            <SessionQuestion
--              title="Permission required"
--              semanticLabel={permissionSemanticLabel(props.request.action, current.title)}
--              instance={props.request.id}
--              header={header()}
+@@ -223,44 +185,9 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
+               header={header()}
 -              body={(option) => (
 -                <Show when={option === "always"} fallback={presentationBody()}>
 -                  <box paddingLeft={1} gap={1}>
@@ -18664,14 +18700,14 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 -                }
 -                reply("once")
 -              }}
--            />
--          )
--
--          return body
++              body={presentationBody}
+             />
+           )
+ 
+           return body
 -        })()}
 -      </Match>
 -    </Switch>
-+          return view.question({ header: header(), body: presentationBody, title: current.title })
 +        }}
 +    </view.Frame>
    )
@@ -18697,32 +18733,40 @@ index a3b13b525e81ef273aba1e2f7f740570aa36ef7e..8f3117e94ffc83513f86ab04a8126a15
 +          }),
            publishAll,
 diff --git a/packages/core/test/tool-patch.test.ts b/packages/core/test/tool-patch.test.ts
-index 1242a855796292dd1d0df460a5833e59a7279ece..30b56a022eb3a018bf76aad1b957dcf6bfb15d9d 100644
+index 1242a855796292dd1d0df460a5833e59a7279ece..eee3f5109ea98084ab80693f32d775d16da3bc1b 100644
 --- a/packages/core/test/tool-patch.test.ts
 +++ b/packages/core/test/tool-patch.test.ts
-@@ -216,15 +216,16 @@ describe("PatchTool", () => {
+@@ -216,14 +216,18 @@ describe("PatchTool", () => {
                })
 -              expect(assertions).toMatchObject([
 -                {
-+              expect(assertions).toMatchObject(
-+                [["nested/new.txt", "create"], ["update.txt", "update"], ["remove.txt", "delete"]].map(([resource, operation]) => ({
-                   sessionID,
-                   action: "edit",
+-                  sessionID,
+-                  action: "edit",
 -                  resources: ["nested/new.txt", "update.txt", "remove.txt"],
-+                  resources: [resource],
-                   save: ["*"],
-                   metadata: {
-                     filepath: "nested/new.txt, update.txt, remove.txt",
-                     diff: expect.stringContaining("Index:"),
-                     files: expect.any(Array),
-+                    "opencode.permission.v1": { operations: [operation], paths: [path.join(tmp.path, resource)] },
-                   },
--                },
--              ])
-+                })),
-+              )
-               expect(readsBeforeEditApproval).toBe(2)
-@@ -556,33 +557,36 @@ describe("PatchTool", () => {
+-                  save: ["*"],
+-                  metadata: {
+-                    filepath: "nested/new.txt, update.txt, remove.txt",
+-                    diff: expect.stringContaining("Index:"),
+-                    files: expect.any(Array),
+-                  },
++              const approval = (resource: string, operation: string) => ({
++                sessionID,
++                action: "edit",
++                resources: [resource],
++                save: ["*"],
++                metadata: {
++                  filepath: "nested/new.txt, update.txt, remove.txt",
++                  diff: expect.stringContaining("Index:"),
++                  files: expect.any(Array),
++                  "opencode.permission.v1": { operations: [operation], paths: [path.join(tmp.path, resource)] },
+                 },
++              })
++              expect(assertions).toMatchObject([
++                approval("nested/new.txt", "create"),
++                approval("update.txt", "update"),
++                approval("remove.txt", "delete"),
+               ])
+@@ -556,33 +560,36 @@ describe("PatchTool", () => {
  
 -  it.live("uses Location-relative resources for move targets in a nested Location", () =>
 -    withTempDir((tmp) => {
@@ -18789,7 +18833,7 @@ index 1242a855796292dd1d0df460a5833e59a7279ece..30b56a022eb3a018bf76aad1b957dcf6
 +    }))
 +  }
  
-@@ -1084,90 +1088,46 @@ describe("PatchTool", () => {
+@@ -1084,90 +1091,46 @@ describe("PatchTool", () => {
  
 -  it.live("uses canonical external permissions and resources for a move destination", () =>
 -    Effect.acquireUseRelease(

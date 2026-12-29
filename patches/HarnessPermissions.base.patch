@@ -873,10 +873,10 @@ index 1741b5996ffe860cb8f0e4fd659f36d9962f0db7..07ec9534f1290dd6c6ca833d750338a4
 +    </view.Frame>
    )
 diff --git a/packages/tui/src/routes/session/permission.tsx b/packages/tui/src/routes/session/permission.tsx
-index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3cc26e2475 100644
+index b02be521ae51b68d92f0aeb4662906d357c57811..e4b585c928a9e5d1120333d8e9bf8ecf30a1e912 100644
 --- a/packages/tui/src/routes/session/permission.tsx
 +++ b/packages/tui/src/routes/session/permission.tsx
-@@ -1,22 +1,18 @@
+@@ -1,22 +1,19 @@
  import { createStore } from "solid-js/store"
 -import { createMemo, For, Match, Show, Switch } from "solid-js"
 +import { createMemo, For, Show } from "solid-js"
@@ -888,7 +888,7 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 +import type { PermissionRequest } from "@opencode/client"
 +import { createPermissionView } from "../../personalize/permission-view"
  import { SplitBorder } from "../../ui/border"
--import { useData } from "../../context/data"
+ import { useData } from "../../context/data"
  import { filetype } from "../../util/filetype"
 -import { permissionAlwaysLines, permissionOptionLabel, permissionPresentation } from "../../util/permission"
 +import { permissionPresentation } from "../../util/permission"
@@ -903,9 +903,8 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 -
 -type PermissionStage = "permission" | "reject"
  
-@@ -114,46 +110,10 @@ function EditBody(props: { file?: string; diff?: string; patch?: string }) {
- export function PermissionPrompt(props: { request: PermissionRequest; directory?: string }) {
--  const data = useData()
+@@ -115,45 +112,10 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
+   const data = useData()
 -  const toast = useToast()
 -  const [store, setStore] = createStore({
 -    stage: "permission" as PermissionStage,
@@ -925,7 +924,7 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 -    return { input: undefined, metadata: undefined }
 -  })
 -
-+  const view = createPermissionView(props, { Question: SessionQuestion, Reject: RejectPrompt, label: permissionSemanticLabel })
++  const view = createPermissionView(props, { Question: SessionQuestion, Reject: RejectPrompt, data })
 +  const pathFormatter = view.pathFormatter
 +  const source = view.source
    const theme = useTheme()
@@ -953,16 +952,10 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 -      <Match when={store.stage === "permission"}>
 -        {(() => {
 +    <view.Frame>
-+        {() => {
++        {(SessionQuestion) => {
            const current = permissionPresentation(
-@@ -217,50 +177,5 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
- 
--          const body = (
--            <SessionQuestion
--              title="Permission required"
--              semanticLabel={permissionSemanticLabel(props.request.action, current.title)}
--              instance={props.request.id}
--              header={header()}
+@@ -223,44 +185,9 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
+               header={header()}
 -              body={(option) => (
 -                <Show when={option === "always"} fallback={presentationBody()}>
 -                  <box paddingLeft={1} gap={1}>
@@ -998,14 +991,14 @@ index b02be521ae51b68d92f0aeb4662906d357c57811..876ebb5d6d239ccd766d33222d0f5f3c
 -                }
 -                reply("once")
 -              }}
--            />
--          )
--
--          return body
++              body={presentationBody}
+             />
+           )
+ 
+           return body
 -        })()}
 -      </Match>
 -    </Switch>
-+          return view.question({ header: header(), body: presentationBody, title: current.title })
 +        }}
 +    </view.Frame>
    )
@@ -1031,32 +1024,40 @@ index a3b13b525e81ef273aba1e2f7f740570aa36ef7e..8f3117e94ffc83513f86ab04a8126a15
 +          }),
            publishAll,
 diff --git a/packages/core/test/tool-patch.test.ts b/packages/core/test/tool-patch.test.ts
-index 1242a855796292dd1d0df460a5833e59a7279ece..30b56a022eb3a018bf76aad1b957dcf6bfb15d9d 100644
+index 1242a855796292dd1d0df460a5833e59a7279ece..eee3f5109ea98084ab80693f32d775d16da3bc1b 100644
 --- a/packages/core/test/tool-patch.test.ts
 +++ b/packages/core/test/tool-patch.test.ts
-@@ -216,15 +216,16 @@ describe("PatchTool", () => {
+@@ -216,14 +216,18 @@ describe("PatchTool", () => {
                })
 -              expect(assertions).toMatchObject([
 -                {
-+              expect(assertions).toMatchObject(
-+                [["nested/new.txt", "create"], ["update.txt", "update"], ["remove.txt", "delete"]].map(([resource, operation]) => ({
-                   sessionID,
-                   action: "edit",
+-                  sessionID,
+-                  action: "edit",
 -                  resources: ["nested/new.txt", "update.txt", "remove.txt"],
-+                  resources: [resource],
-                   save: ["*"],
-                   metadata: {
-                     filepath: "nested/new.txt, update.txt, remove.txt",
-                     diff: expect.stringContaining("Index:"),
-                     files: expect.any(Array),
-+                    "opencode.permission.v1": { operations: [operation], paths: [path.join(tmp.path, resource)] },
-                   },
--                },
--              ])
-+                })),
-+              )
-               expect(readsBeforeEditApproval).toBe(2)
-@@ -556,33 +557,36 @@ describe("PatchTool", () => {
+-                  save: ["*"],
+-                  metadata: {
+-                    filepath: "nested/new.txt, update.txt, remove.txt",
+-                    diff: expect.stringContaining("Index:"),
+-                    files: expect.any(Array),
+-                  },
++              const approval = (resource: string, operation: string) => ({
++                sessionID,
++                action: "edit",
++                resources: [resource],
++                save: ["*"],
++                metadata: {
++                  filepath: "nested/new.txt, update.txt, remove.txt",
++                  diff: expect.stringContaining("Index:"),
++                  files: expect.any(Array),
++                  "opencode.permission.v1": { operations: [operation], paths: [path.join(tmp.path, resource)] },
+                 },
++              })
++              expect(assertions).toMatchObject([
++                approval("nested/new.txt", "create"),
++                approval("update.txt", "update"),
++                approval("remove.txt", "delete"),
+               ])
+@@ -556,33 +560,36 @@ describe("PatchTool", () => {
  
 -  it.live("uses Location-relative resources for move targets in a nested Location", () =>
 -    withTempDir((tmp) => {
@@ -1123,7 +1124,7 @@ index 1242a855796292dd1d0df460a5833e59a7279ece..30b56a022eb3a018bf76aad1b957dcf6
 +    }))
 +  }
  
-@@ -1084,90 +1088,46 @@ describe("PatchTool", () => {
+@@ -1084,90 +1091,46 @@ describe("PatchTool", () => {
  
 -  it.live("uses canonical external permissions and resources for a move destination", () =>
 -    Effect.acquireUseRelease(

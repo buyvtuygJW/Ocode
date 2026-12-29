@@ -83,6 +83,11 @@ was renamed. A source match is not a passing runtime test.
   and title pins, bootstrap wiring, typechecks, release tests and binary
   probes remain mandatory. Fallback requires a matching tested combination,
   not merely a previously green SHA. Never silently drop a conflicting file.
+- **Production `7953b7316d`, P01/P02/C01:** Keep the upstream prompt
+  signature, origin header and optional pane width. The per-target CRUD
+  test must retain upstream's exact read count for that version. Validate
+  indexed application on the release SHA separately from the three-point
+  budget. Coverage: `tool-patch.test.ts` and rendered permission tests.
 - **2026-12-29, P01/P02/P03/P06:** Full and Mini offer **SEA (this scan,
   session)** on confirmed and possible cross-drive warnings. It covers
   matching queued and future requests, not arbitrary commands or paths.
