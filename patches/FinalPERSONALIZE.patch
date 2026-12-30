@@ -5058,10 +5058,10 @@ index 0000000000000000000000000000000000000000..be571dad220619ee911a0b9c726bd4b8
 +})
 diff --git a/.personalize/permission-contract.test.mjs b/.personalize/permission-contract.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d44a1ef3f551b7d69d34185bf8700d1e215aaa77
+index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a756e67a24
 --- /dev/null
 +++ b/.personalize/permission-contract.test.mjs
-@@ -0,0 +1,1394 @@
+@@ -0,0 +1,1474 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, existsSync } from "node:fs"
 +import { stripTypeScriptTypes } from "node:module"
@@ -5169,10 +5169,13 @@ index 0000000000000000000000000000000000000000..d44a1ef3f551b7d69d34185bf8700d1e
 +    "rg -n 'X:/data' docs", "Write-Output 'Get-ChildItem X:\\data'", "cat X:/docs/one.txt",
 +  ]) assert.equal(shell(command), undefined, command)
 +  for (const command of [
-+    "Get-ChildItem -Path X:\\data -Recurse", "dir /s x:\\", "rg --files X:/", "ls X:\\docs",
-+    "gci '\\\\?\\X:\\docs'", "cmd /c dir X:\\docs", "rg needle x:/data", "find /mnt/x -type f",
++    "Get-ChildItem -Path X:\\data -Recurse", "ls X:\\docs",
++    "gci '\\\\?\\X:\\docs'", "cmd /c dir X:\\docs", "rg needle x:/data",
 +    "node -e \"require('fs').readdirSync('X:/docs')\"",
 +  ]) assert.match(shell(command), /Cross-drive scan: D:\\work -> X:\\/, command)
++  for (const command of ["dir /s x:\\", "rg --files X:/", "find /mnt/x -type f", "gci X:/ -Recurse",
++    "gci X:/folder/..", "rg --files X:/ | Select-Object Name", "tree X:"])
++    assert.match(shell(command), /^Whole-drive scan: D:\\work -> X:\\/, command)
 +  assert.equal(shell("Get-ChildItem -LiteralPath 'X:\\Private Docs\\Accounts' -Recurse"),
 +    "Cross-drive scan: D:\\work -> X:\\Private Docs\\Accounts (Get-ChildItem, recursive)")
 +  assert.equal(shell("rg -n 'not-a-path' X:/docs/finance X:/docs/admin"),
@@ -5186,6 +5189,7 @@ index 0000000000000000000000000000000000000000..d44a1ef3f551b7d69d34185bf8700d1e
 +  assert.doesNotMatch(shell("rg -n 'do-not-copy-this-pattern' X:/docs"), /do-not-copy/)
 +  assert.match(shell("ls -R .", "X:/docs", "/bin/bash"), /Cross-drive scan/)
 +  assert.match(shell("find /x/docs", "D:/work", "bash.exe"), /Cross-drive scan/)
++  assert.equal(shell("gci X:/docs", "D:/"), "Cross-drive scan: D:\\work -> X:\\docs (gci)")
 +  assert.match(shell("rg --files .."), /Whole-drive scan/)
 +  assert.match(shell("Get-ChildItem -Recurse $path"), /unresolved drive/)
 +  assert.match(shell("Get-PSDrive | ForEach-Object { gci $_.Root -Recurse }"), /unresolved drive/)
@@ -5241,7 +5245,7 @@ index 0000000000000000000000000000000000000000..d44a1ef3f551b7d69d34185bf8700d1e
 +    assert.deepEqual(result.reads, [], command)
 +  }
 +  assert.match(checkPowerShell("vendor-tool --search-root='C:/Program Files'"), /C:\\Program Files/)
-+  assert.match(checkPowerShell("other-tool --recursive C:/"), /whole drive/i)
++  assert.match(checkPowerShell("other-tool --recursive C:/"), /^Whole-drive scan:/)
 +})
 +
 +test("Linux scans use the nearest namespace mount, including nested and escaped bind mounts", () => {
@@ -5368,7 +5372,7 @@ index 0000000000000000000000000000000000000000..d44a1ef3f551b7d69d34185bf8700d1e
 +  for (const head of [String.raw`& 'Z:\Tool Kit\rg.exe'`, `Z:/tools/rg.exe`, `& "\\\\host\\share\\rg.exe"`]) {
 +    assert.equal(check(`${head} --files D:/work`), undefined, head)
 +    assert.match(check(`${head} --files X:/docs`), /X:\\docs/, head)
-+    assert.match(check(`${head} --files X:/`), /whole drive/, head)
++    assert.match(check(`${head} --files X:/`), /^Whole-drive scan:/, head)
 +  }
 +  const mixed = check(`${script}; Get-ChildItem X:/docs -Recurse`)
 +  assert.match(mixed, /X:\\docs/)
@@ -5397,10 +5401,70 @@ index 0000000000000000000000000000000000000000..d44a1ef3f551b7d69d34185bf8700d1e
 +  assert.match(checkPowerShell(`${script}; gci -Recurse $target`), /Possible cross-drive/)
 +  assert.match(checkPowerShell("gci -Recurse X:/docs | Select-String 'end$'"), /X:\\docs/)
 +  assert.match(checkPowerShell("Select-String -Pattern 'end$' -Path $files"), /unresolved drive/)
-+  assert.match(checkPowerShell("Select-String -Path 'X:/docs' -Pattern 'end$'"), /X:\\docs/)
-+  assert.match(checkPowerShell("Get-Content f | Select-String -Pattern 'end$' -Path '/'"), /Whole-drive/)
-+  assert.match(checkPowerShell("Select-String 'end$' X:/docs"), /X:\\docs/)
++  assert.equal(checkPowerShell("Select-String -Path 'X:/docs' -Pattern 'end$'"), undefined)
++  assert.equal(checkPowerShell("Get-Content f | Select-String -Pattern 'end$' -Path '/'"), undefined)
++  assert.equal(checkPowerShell("Select-String 'end$' X:/docs"), undefined)
 +  assert.match(checkPowerShell(`Get-Content file | Select-String "$(gci X:/docs)"`), /X:\\docs/)
++})
++
++test("file content and patterns never become scan targets, including in a pipeline or next to another operation", () => {
++  const file = String.raw`Select-String -LiteralPath 'X:\out\sh.out' -Pattern 'X:/|Y:/pattern'`
++  for (const command of [file, "Select-String -Path X:/a -Pattern 'X:/'", "Select-String -Path X:/ -Pattern needle",
++    "Select-String -LiteralPath 'X:/out/[1].out' -Pattern needle", "grep needle X:/out/sh.out",
++    `${file} | Select-Object -First 2; gci .`, `Get-Content X:/file | sls 'X:/'`,
++    "Select-String -Path X:/out/sh.out -Pattern 'foo(abc)$' | Where-Object { $_.Line -match 'foo' }",
++    "Select-String -Path X:/out/sh.out -Pattern 'X:'", "Test-Path -Path X:/out/sh.out",
++    "Get-Content -LiteralPath X:/file -TotalCount 2; Resolve-Path -LiteralPath X:/file",
++    `gci .; ${file}; Write-Host 'X:/not-a-target'`, "rg -f X:/terms.txt D:/src | Select-Object Name",
++    "rg 'X:/' D:/src; gci D:/work", "Get-Content X:/folder/file; gci . -Recurse"])
++    assert.equal(checkPowerShell(command), undefined, command)
++  assert.match(checkPowerShell("Select-String -Path X:/out/*.out -Pattern needle"), /^Cross-drive scan: .* -> X:\\out \(Select-String, recursive\)$/)
++  assert.match(checkPowerShell("Select-String -Path X:/*.out -Pattern needle"), /^Whole-drive scan:/)
++  assert.match(checkPowerShell(`${file}; gci Y:/docs -Recurse`), /^Cross-drive scan: .* -> Y:\\docs \(gci, recursive\)$/)
++  assert.match(checkPowerShell(`${file}; gci -Recurse $target`), /^Possible cross-drive scan: .* -> \$target \(gci; unresolved drive\)$/)
++  assert.match(checkPowerShell(`${file}; node -e "require('fs').readdirSync('Y:/')"`), /^Whole-drive scan: .* -> Y:\\ \(readdirSync\)$/)
++  assert.match(checkPowerShell(`Get-Content file | Select-String "$(gci X:/docs)"`), /^Cross-drive scan: .* -> X:\\docs \(gci\)$/)
++})
++
++test("PowerShell here-string command samples are data, not operations by the interpreter", () => {
++  const script = code => `@'\n${code}\n'@ | node -`
++  for (const sample of ["Select-String -Path X:/out/sh.out", "Select-String -Path X:/a", "Select-String -Path X:/",
++    "gci X:/extbins/opencode/shell/ -Recurse", "Get-ChildItem $env:APPDATA", "Get-PSDrive | ForEach-Object { gci $_.Root }"]) {
++    const data = script(`for (const command of ['${sample}']) console.log(shellReads(command))`)
++    assert.equal(checkPowerShell(data), undefined, sample)
++    assert.match(checkPowerShell(`${data}; gci Y:/docs -Recurse`), /^Cross-drive scan: .* -> Y:\\docs \(gci, recursive\)$/)
++  }
++  assert.match(checkPowerShell(script("require('node:fs').readdirSync('X:/docs')")), /^Cross-drive scan: .* -> X:\\docs/)
++  assert.match(checkPowerShell(script("require('node:fs').readdirSync('X:/')")), /^Whole-drive scan:/)
++  assert.match(checkPowerShell(script(`require('node:child_process').execSync('dir X:/docs')`)), /^Cross-drive scan:/)
++})
++
++test("the shell adapter checks a literal file and a later environment listing independently", async () => {
++  const { authorizeShellRequests } = shellAdapter()
++  const target = { absolute: "D:\\tmp\\a", environment: { local: true, path: path.win32 } }
++  const file = String.raw`X:\extbins\opencode\shell\a0c0a1eb367e4f515c063489b24f4800bbb59b5b\sh_2c39e43cd001OhKAhgk9ZAdPV2.out`
++  const search = `Select-String -Path '${file}' -Pattern 'a|b(abc)$' | Select-Object -First 1`
++  const command = `${search}; Get-ChildItem $env:APPDATA -Force | Select-Object Name`
++  for (const app of ["D:\\Users\\Test\\Roaming", "C:\\Users\\Test\\Roaming"]) {
++    const seen = []
++    const access = {
++      resolve: ({ path: absolute, kind }) => Effect.succeed({ ...target, absolute, resource: absolute, kind }),
++      authorizeExternal: () => Effect.void,
++    }
++    const permission = { assertNotDenied: () => Effect.void, assert: value => Effect.sync(() => seen.push(value)) }
++    await Effect.runPromise(authorizeShellRequests({ access, permission, target, context: { sessionID: "ses_roles" },
++      invocation: { command, shell: "pwsh", cwd: target.absolute, env: { AppData: app } }, requests: [{ action: "shell", resources: [command] }] }))
++    assert.deepEqual(seen.map(item => item.action), ["read", "read", "shell"])
++    assert.deepEqual(seen.slice(0, 2).map(item => [policy.readFacts(item).paths, policy.readFacts(item).access]),
++      [[[file], "content"], [[app], "listing"]])
++    assert.equal(driveScanWarning(target.absolute, seen[2]), app.startsWith("D:") ? undefined :
++      `Cross-drive scan: D:\\tmp\\a -> ${app} (Get-ChildItem)`)
++  }
++  for (const before of ["$env:APPDATA='Y:/'", "Set-Item Env:APPDATA Y:/", "Invoke-Expression $change"]) {
++    const result = shellInputs.shellReads(`${search}; ${before}; gci $env:APPDATA -Recurse`, "pwsh", target.absolute, { APPDATA: "D:/old" })
++    assert.deepEqual(result.reads.map(x => x.path), [file])
++    assert.match(result.unresolved, /unresolved drive/)
++  }
 +})
 +
 +test("Path.Replace separator literals and Git output patterns are not drive operands", () => {
@@ -5436,7 +5500,7 @@ index 0000000000000000000000000000000000000000..d44a1ef3f551b7d69d34185bf8700d1e
 +  assert.match(check(`scanner "recursive S:/docs"`), /Cross-drive scan/)
 +  assert.equal(check(`node -e "console.log('Unknown=S: exact', 'only read recursive')"`), undefined)
 +  assert.match(check(`${diagnostic}; Get-ChildItem -Recurse S:/docs`), /Cross-drive scan: .*S:\\docs/)
-+  assert.match(check(`Get-ChildItem -Recurse 'S:'`), /Cross-drive scan/)
++  assert.match(check(`Get-ChildItem -Recurse 'S:'`), /^Whole-drive scan:/)
 +  assert.match(check(`scanner recursive S:/docs`), /Cross-drive scan/)
 +  assert.equal(check(`scanner recursive D:/docs 'Unknown=S: exact'`), undefined)
 +  assert.match(check(`node -e "require('fs').readdirSync('S:/docs',{recursive:true})"`), /Cross-drive scan/)
@@ -5514,16 +5578,16 @@ index 0000000000000000000000000000000000000000..d44a1ef3f551b7d69d34185bf8700d1e
 +  }
 +})
 +
-+test("Custom SEA requires a resolved executable and volume; exact and legacy choices cannot widen", async () => {
++test("Custom SEA requires resolved folders; exact and legacy choices cannot widen", async () => {
 +  const ordinary = unknown()
 +  const sent = []
 +  for (const text of ["  sEa  ", "S", "Scan=SEA"]) {
 +    const request = { ...ordinary, metadata: { ...ordinary.metadata, driveScanKind: "cross", driveScanWarning: "warning",
-+      driveScanBoundary: "b".repeat(64), driveScanVolumes: "a".repeat(64),
++      driveScanBoundary: "b".repeat(64), driveScanFolders: "a".repeat(64),
 +      unknownCwd: "D:/work", unknownCommand: "gci -Recurse C:/data", unknownShell: "powershell.exe" } }
 +    assert.deepEqual(policy.choices(request), ["once", "Command+Scan=SEA", "policy", "reject"])
-+    assert.match(policy.policyEditor(request).hint, /all arguments.*same drives.*File access is checked separately/)
-+    for (const change of [{ driveScanVolumes: undefined }, { driveScanKind: "possible" },
++    assert.match(policy.policyEditor(request).hint, /all arguments.*same folders.*File access is checked separately/)
++    for (const change of [{ driveScanFolders: undefined, driveScanVolumes: "a".repeat(64) }, { driveScanKind: "possible" },
 +      { unknownCommand: "gci C:/data; Move-Item a b" }]) {
 +      const narrowed = { ...request, metadata: { ...request.metadata, ...change } }
 +      assert.ok(policy.policyError("Command+Scan=SEA", true, narrowed))
@@ -5543,6 +5607,22 @@ index 0000000000000000000000000000000000000000..d44a1ef3f551b7d69d34185bf8700d1e
 +  assert.deepEqual(sent, ["Command+Scan=SEA", "Scan=S", "Scan=S"].map(policy => ({ scope: "session", policy })))
 +  assert.ok(policy.policyError("SEA", true, ordinary))
 +  assert.ok(policy.policyError("SEA", false, request()))
++})
++
++test("a parsed folder pipeline can remember its folder, not all commands in it", async () => {
++  const ordinary = unknown()
++  const request = { ...ordinary, metadata: { ...ordinary.metadata, driveScanKind: "cross", driveScanWarning: "warning",
++    driveScanBoundary: "b".repeat(64), driveScanFolders: "a".repeat(64), driveScanPipeline: true,
++    unknownCwd: "D:/tmp/a", unknownCommand: "gci X:/extbins/opencode/shell/ | Select-Object Name", unknownShell: "pwsh" } }
++  assert.deepEqual(policy.choices(request), ["once", "Folder=SEA", "policy", "reject"])
++  assert.match(policy.policyEditor(request).hint, /exact command.*same folders.*File access is checked separately/)
++  const sent = []
++  const controller = createPermissionController(request, { send: ({ decision }) => sent.push(decision) })
++  controller.open("policy")
++  assert.equal(controller.submitPolicy("Command+Scan=SEA"), false)
++  assert.equal(controller.submitPolicy("SEA"), true)
++  await flush()
++  assert.deepEqual(sent, [{ scope: "session", policy: "Folder=SEA" }])
 +})
 +
 +test("only a classified single recursive read can omit CRUD; directory indices are local to the request", () => {
@@ -7321,10 +7401,10 @@ index 0000000000000000000000000000000000000000..5c881150f969edeba72806edaf08f075
 +}
 diff --git a/packages/core/src/personalize/permission-policy.ts b/packages/core/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..308c10969c66bf48c8f64e5c0a19343e94036734
+index 0000000000000000000000000000000000000000..dccef9d3268be479cabb43ca1cbefc5c008fcda1
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-policy.ts
-@@ -0,0 +1,775 @@
+@@ -0,0 +1,789 @@
 +import { createHash } from "node:crypto"
 +import path from "node:path"
 +import { eq } from "drizzle-orm"
@@ -7423,9 +7503,10 @@ index 0000000000000000000000000000000000000000..308c10969c66bf48c8f64e5c0a19343e
 +  readonly unattended: () => Effect.Effect<Rules | undefined>
 +}
 +
++type GrantScope = UnknownScope | "scan" | "scan-executable" | "scan-folder"
 +export type ReplyPlan =
 +  | { readonly type: "delegate" }
-+  | { readonly type: "unknown"; readonly key: string; readonly lifetime: "once" | "session"; readonly scope?: UnknownScope | "scan" | "scan-executable" }
++  | { readonly type: "unknown"; readonly key: string; readonly lifetime: "once" | "session"; readonly scope?: GrantScope }
 +  | { readonly type: "filesystem"; readonly additions: readonly SessionGrant.Grant[] }
 +
 +/** Exact session/command/cwd/shell and current deny set, never a wildcard. */
@@ -7488,19 +7569,28 @@ index 0000000000000000000000000000000000000000..308c10969c66bf48c8f64e5c0a19343e
 +  ])).digest("hex")
 +}
 +
-+// Separate explicit scan consent from command trust. In particular, do not
-+// put resources, argument paths, patterns or warning prose in an SEA key.
++// Command trust never substitutes for consent to traverse these folders.
 +function executableScanKey(input: Input | Request, grants: readonly SessionGrant.Grant[], commandKey: string | undefined) {
 +  const m = input.metadata
 +  if (!commandKey || !sessionScan(input) || oneTime(input) || !scanExecutable(input)) return
 +  return createHash("sha256").update(JSON.stringify([
-+    "executable-scan-v1", commandKey, m?.driveScanVolumes,
++    "executable-folder-scan-v2", commandKey, m?.driveScanFolders,
 +    grants.filter(grant => grant.effect !== "allow").map(grant => JSON.stringify(grant)).sort(),
 +  ])).digest("hex")
 +}
 +
-+function grantKey(input: Request, grants: readonly SessionGrant.Grant[], scope?: UnknownScope | "scan" | "scan-executable") {
++function pipelineScanKey(input: Input | Request, grants: readonly SessionGrant.Grant[]) {
++  const m = input.metadata
++  if (m?.driveScanPipeline !== true || scanApproval("Folder=SEA", input) !== "Folder=SEA") return
++  return createHash("sha256").update(JSON.stringify([
++    "pipeline-folder-scan-v1", input.sessionID, m.driveScanFolders, m.unknownCwd, m.unknownShell, m.unknownMachine, m.unknownLookup,
++    grants.filter(grant => grant.effect !== "allow").map(grant => JSON.stringify(grant)).sort(),
++  ])).digest("hex")
++}
++
++function grantKey(input: Request, grants: readonly SessionGrant.Grant[], scope?: GrantScope) {
 +  if (scope === "scan") return scanKey(input, grants)
++  if (scope === "scan-folder") return pipelineScanKey(input, grants)
 +  if (scope === "scan-executable") return executableScanKey(input, grants, unknownExecutableKey(input, grants, "executable-all"))
 +  if (scope === "all") return allShellKey(input, grants)
 +  if (scope === "whole") return wholeGrant(input, grants)?.key
@@ -7744,10 +7834,12 @@ index 0000000000000000000000000000000000000000..308c10969c66bf48c8f64e5c0a19343e
 +      if (scan) {
 +        // SEA on an ordinary command does not consent to a drive scan. For
 +        // scan SEA both records must still exist; revoking either takes effect.
-+        const scope = executableScanKey(input, grants, allArgumentsKey)
++        const pipeline = pipelineScanKey(input, grants)
++        const scope = pipeline ?? executableScanKey(input, grants, allArgumentsKey)
 +        const previewing = scope !== undefined && scope === proposedScan
-+        const executableApproved = allArgumentsKey && unknownDecision(rules, [allArgumentsKey]) === "allow"
-+        const keys = scope && (executableApproved || previewing) ? [scan, scope] : [scan]
++        const commandApproved = pipeline ? approval === "allow"
++          : allArgumentsKey && unknownDecision(rules, [allArgumentsKey]) === "allow"
++        const keys = scope && (commandApproved || previewing) ? [scan, scope] : [scan]
 +        const restrictions = [...ordinaryKeys, ...restrictionKeys, ...(scope ? [scope] : [])]
 +        const consent = unknownDecision(rules, keys, restrictions)
 +        return yield* scanDecision(consent ?? (previewing ? "allow" : undefined), false, approval === "allow")
@@ -7872,7 +7964,7 @@ index 0000000000000000000000000000000000000000..308c10969c66bf48c8f64e5c0a19343e
 +        return yield* deps.invalidPolicy(scanPolicyError)
 +      const selection = scanApproval(reply.policy, request)
 +      if (selection) {
-+        const scope = selection === "Command+Scan=SEA" ? "scan-executable" : "scan"
++        const scope = selection === "Command+Scan=SEA" ? "scan-executable" : selection === "Folder=SEA" ? "scan-folder" : "scan"
 +        const key = grants && grantKey(request, grants, scope)
 +        if (!key) return yield* deps.invalidPolicy("Invalid drive scan or session policy; review the request.")
 +        return { type: "unknown", key, lifetime: "session", scope } satisfies ReplyPlan
@@ -7978,11 +8070,12 @@ index 0000000000000000000000000000000000000000..308c10969c66bf48c8f64e5c0a19343e
 +        const replay = (item: Pending) => evaluate({
 +          ...item.request, agent: item.agent, save: item.originalSave ?? item.request.save,
 +        }, false, true, [], item.aliases, { scan: plan.key })
-+        if (plan.scope === "scan" || plan.scope === "scan-executable") {
++        if (plan.scope === "scan" || plan.scope === "scan-executable" || plan.scope === "scan-folder") {
 +          const grants = yield* sessionGrants(existing.request.sessionID)
 +          if (grants) for (const item of yield* pending.list()) {
 +            if (item.request.id === existing.request.id || item.request.sessionID !== existing.request.sessionID ||
-+              grantKey(item.request, grants, plan.scope) !== plan.key) continue
++              grantKey(item.request, grants, plan.scope) !== plan.key ||
++              (plan.scope === "scan-folder" && unknownKey(item.request, grants) !== unknownKey(existing.request, grants))) continue
 +            if ((yield* replay(item)).effect === "allow") matching.push(item)
 +          }
 +        }
@@ -8006,10 +8099,11 @@ index 0000000000000000000000000000000000000000..308c10969c66bf48c8f64e5c0a19343e
 +            const key = grantKey(existing.request, grants, plan.scope)
 +            if (key !== plan.key)
 +              throw new Error("Filesystem denies changed while approving this command; review and approve again.")
-+            // One session event for executable trust and the independently
-+            // revocable drive consent. Neither is a filesystem entitlement.
++            // Pipelines get exact execution only, never trust for each program.
++            // Folder consent is independently revocable and never grants CRUD.
 +            const command = plan.scope === "scan-executable"
-+              ? unknownExecutableKey(existing.request, grants, "executable-all") : undefined
++              ? unknownExecutableKey(existing.request, grants, "executable-all")
++              : plan.scope === "scan-folder" ? unknownKey(existing.request, grants) : undefined
 +            const stored = unknownDecision(previous, command ? [key, command] : [key])
 +            if (stored === "deny" || stored === "ask")
 +              throw new Error("An explicit stored unknown-shell ask/deny rule must be revoked before approving this command.")
@@ -8102,10 +8196,10 @@ index 0000000000000000000000000000000000000000..308c10969c66bf48c8f64e5c0a19343e
 +}
 diff --git a/packages/core/src/personalize/permission-runtime.ts b/packages/core/src/personalize/permission-runtime.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0e1b746c4512af7811e316d288e18fd74df36964
+index 0000000000000000000000000000000000000000..93843dcf66d404962c14c90a5d40c6ff17c1090b
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-runtime.ts
-@@ -0,0 +1,530 @@
+@@ -0,0 +1,531 @@
 +import { createHash } from "node:crypto"
 +import { Deferred, Effect, Semaphore } from "effect"
 +import { readFacts, withFacts, type Facts } from "@opencode/schema/personalize/permission-policy"
@@ -8218,8 +8312,9 @@ index 0000000000000000000000000000000000000000..0e1b746c4512af7811e316d288e18fd7
 +    return { ...value, metadata: {
 +      ...value.metadata, driveScanWarning: scan.warning, driveScanKind: scan.kind,
 +      driveScanBoundary: createHash("sha256").update(JSON.stringify(scan.boundary)).digest("hex"),
-+      driveScanVolumes: scan.volumeBoundary
-+        ? createHash("sha256").update(JSON.stringify(scan.volumeBoundary)).digest("hex") : undefined,
++      driveScanFolders: scan.folderBoundary
++        ? createHash("sha256").update(JSON.stringify(scan.folderBoundary)).digest("hex") : undefined,
++      driveScanPipeline: scan.folderBoundary && scan.pipeline ? true : undefined,
 +      ...(scan.kind === "whole" ? { required: true } : {}),
 +    } }
 +  }
@@ -8891,10 +8986,10 @@ index 0000000000000000000000000000000000000000..d46b2b02dd42614d7a7c6a920c332fc1
 +})
 diff --git a/packages/core/test/permission/personalize.integration.test.ts b/packages/core/test/permission/personalize.integration.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..425f6c2b6251c7008969d01d6dff979b0e5c3481
+index 0000000000000000000000000000000000000000..92854f4ca2c41b22bf51b592dffa5c1305988d3a
 --- /dev/null
 +++ b/packages/core/test/permission/personalize.integration.test.ts
-@@ -0,0 +1,1728 @@
+@@ -0,0 +1,1730 @@
 +import { expect, test } from "bun:test"
 +import { existsSync } from "node:fs"
 +import path from "node:path"
@@ -9729,7 +9824,9 @@ index 0000000000000000000000000000000000000000..425f6c2b6251c7008969d01d6dff979b
 +        yield* Fiber.join(scan)
 +        const sibling = yield* runCommand("inventory --root=/proc/1").pipe(Effect.forkScoped)
 +        yield* next("external_directory", "R=S*", ["/proc/1"])
++        yield* next("shell", "Command+Scan=SEA")
 +        yield* Fiber.join(sibling)
++        yield* runCommand("inventory --root=/proc/1 --pattern changed")
 +      }
 +      expect(yield* permission.list()).toEqual([])
 +    }).pipe(Effect.provide(AppNodeBuilder.build(FileAccess.node, [
@@ -11404,10 +11501,10 @@ index 0000000000000000000000000000000000000000..97e7db04e7e364f328d3578d69663066
 +}
 diff --git a/packages/schema/src/personalize/permission-policy.ts b/packages/schema/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..274a442832fee6ffaa00d16dc0b11042e5ec57a0
+index 0000000000000000000000000000000000000000..3f2d3e84eafb5175bcba6897a586b72ee023df0e
 --- /dev/null
 +++ b/packages/schema/src/personalize/permission-policy.ts
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,429 @@
 +import { parsePermissionShorthand, type FilesystemDecision } from "../permission-shorthand.js"
 +import { executableInvocations, singleExecutableScope } from "./single-executable.js"
 +import { zipEntryRead } from "./zip-entry-read.js"
@@ -11603,7 +11700,7 @@ index 0000000000000000000000000000000000000000..274a442832fee6ffaa00d16dc0b11042
 +    ].includes(reply))
 +}
 +
-+export type CommandScope = "Unknown=S" | "Unknown=SE" | "Unknown=SEA" | "Unknown=All" | "Whole=SEA" | "Command+Scan=SEA" | "Scan=S"
++export type CommandScope = "Unknown=S" | "Unknown=SE" | "Unknown=SEA" | "Unknown=All" | "Whole=SEA" | "Command+Scan=SEA" | "Folder=SEA" | "Scan=S"
 +export type Choice = "once" | "session_read" | "policy" | "always" | "reject" | CommandScope
 +export const unknownPolicyTitle = "Unknown command policy"
 +export const unknownEffectsWarning = "Unknown effects may bypass filesystem denies."
@@ -11616,7 +11713,7 @@ index 0000000000000000000000000000000000000000..274a442832fee6ffaa00d16dc0b11042
 +  return (required ? "" : `${unknownPolicyTitle} · `) + unknownEffectsWarning
 +}
 +export function isCommandScope(choice: unknown): choice is CommandScope {
-+  return choice === "Command+Scan=SEA" || choice === "Scan=S" || choice === "Unknown=S" || choice === "Unknown=SE" || choice === "Unknown=SEA" || choice === "Unknown=All" || choice === "Whole=SEA"
++  return choice === "Command+Scan=SEA" || choice === "Folder=SEA" || choice === "Scan=S" || choice === "Unknown=S" || choice === "Unknown=SE" || choice === "Unknown=SEA" || choice === "Unknown=All" || choice === "Whole=SEA"
 +}
 +function commandScopes(request: RequestLike): CommandScope[] {
 +  const metadata = request.metadata
@@ -11649,13 +11746,22 @@ index 0000000000000000000000000000000000000000..274a442832fee6ffaa00d16dc0b11042
 +  !!request.metadata?.required || request.metadata?.driveScanKind === "whole" ||
 +  (typeof request.metadata?.driveScanWarning === "string" && !sessionScan(request))
 +
-+// A missing volume identity (including old servers and unresolved operands)
-+// is not a wildcard. Only offer combined consent for a resolved command.
-+export function scanExecutable(request: RequestLike) {
++// Never infer a folder grant from old volume-only metadata or warning text.
++function folderScan(request: RequestLike) {
 +  const m = request.metadata
-+  if (m?.driveScanKind !== "cross" || typeof m.driveScanVolumes !== "string" ||
-+      !/^[a-f0-9]{64}$/.test(m.driveScanVolumes) || typeof m.driveScanBoundary !== "string") return
-+  return unknownExecutable(request)
++  return sessionScan(request) && !oneTime(request) && unknownShell(request) &&
++    m?.driveScanKind === "cross" && typeof m.driveScanFolders === "string" &&
++    /^[a-f0-9]{64}$/.test(m.driveScanFolders) && typeof m.driveScanBoundary === "string"
++}
++
++export function scanExecutable(request: RequestLike) {
++  if (folderScan(request) && request.metadata?.driveScanPipeline !== true) return unknownExecutable(request)
++}
++
++function scanScope(request: RequestLike) {
++  if (scanExecutable(request)) return "Command+Scan=SEA" as const
++  if (folderScan(request) && request.metadata?.driveScanPipeline === true) return "Folder=SEA" as const
++  return "Scan=S" as const
 +}
 +
 +export function scanApproval(text: string, request: RequestLike) {
@@ -11664,7 +11770,8 @@ index 0000000000000000000000000000000000000000..274a442832fee6ffaa00d16dc0b11042
 +  // Old clients labelled Scan=SEA "this scan". Never turn that wire value
 +  // into a new all-arguments command grant, even on a newer backend.
 +  if (/^(?:s|scan=s(?:ea)?)$/i.test(rule)) return "Scan=S" as const
-+  if (/^(?:command\+scan=)?sea$/i.test(rule) && scanExecutable(request)) return "Command+Scan=SEA" as const
++  const scope = scanScope(request)
++  if (scope !== "Scan=S" && (/^sea$/i.test(rule) || rule.toLowerCase() === scope.toLowerCase())) return scope
 +}
 +
 +/** Index only the directories from the server's pending request. No client paths. */
@@ -11696,7 +11803,7 @@ index 0000000000000000000000000000000000000000..274a442832fee6ffaa00d16dc0b11042
 +    facts.directories?.length === 1 && facts.directories[0] === facts.paths[0]
 +  if (sessionScan(request)) {
 +    const custom = unknownShell(request) || (!recursiveRead && facts?.directories?.length)
-+    const scope = scanExecutable(request) ? "Command+Scan=SEA" : "Scan=S"
++    const scope = scanScope(request)
 +    return custom ? ["once", scope, "policy", "reject"] : ["once", scope, "reject"]
 +  }
 +  // Only a paired patch has separately labelled project actions for the
@@ -11719,7 +11826,8 @@ index 0000000000000000000000000000000000000000..274a442832fee6ffaa00d16dc0b11042
 +export function choiceLabel(choice: Choice, _unknown: boolean, stock: (choice: "once" | "always" | "reject") => string, scan = false): string {
 +  if (scan && choice === "once") return "Allow once"
 +  if (scan && choice === "reject") return "Deny"
-+  if (choice === "Command+Scan=SEA") return "SEA (all args + same drives)"
++  if (choice === "Command+Scan=SEA") return "SEA (all args + same folders)"
++  if (choice === "Folder=SEA") return "SEA (exact command + folders)"
 +  if (choice === "Scan=S") return "This scan (session)"
 +  if (choice === "Unknown=S") return "=S"
 +  if (isCommandScope(choice)) return choice
@@ -11763,11 +11871,13 @@ index 0000000000000000000000000000000000000000..274a442832fee6ffaa00d16dc0b11042
 +export function policyEditor(request: RequestLike) {
 +  if (unknownShell(request) && sessionScan(request)) {
 +    const executable = scanExecutable(request)
++    const pipeline = scanScope(request) === "Folder=SEA"
 +    return {
 +      title: "Scan policy", initial: "", presets: [] as readonly string[],
-+      placeholder: executable ? "SEA" : "S", apply: "Apply scan policy",
++      placeholder: executable || pipeline ? "SEA" : "S", apply: "Apply scan policy",
 +      hint: (executable
-+        ? `Type SEA alone to trust ${executable} with all arguments and allow scans on the same drives this session. S remembers only this scan.`
++        ? `Type SEA alone to trust ${executable} with all arguments and allow scans of the same folders this session. S remembers only this scan.`
++        : pipeline ? "Type SEA alone to remember this exact command and allow separately approved commands to scan the same folders this session. S remembers only this scan."
 +        : "Type S alone to remember only this exact scan for the session.") + " File access is checked separately.",
 +    }
 +  }
@@ -12118,10 +12228,10 @@ index 0000000000000000000000000000000000000000..ef14c0df3bff4287bfa8a219fdf5520a
 +)
 diff --git a/packages/tui/src/personalize/mini-permission-controls.tsx b/packages/tui/src/personalize/mini-permission-controls.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..71064dde80cccb11f891cb7f5517cccc06124242
+index 0000000000000000000000000000000000000000..c1a9bc9e1ad1b8dfafbd23e3dc413027d5d4ab0f
 --- /dev/null
 +++ b/packages/tui/src/personalize/mini-permission-controls.tsx
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,234 @@
 +/** @jsxImportSource @opentui/solid */
 +import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 +import { useKeyboard } from "@opentui/solid"
@@ -12263,7 +12373,9 @@ index 0000000000000000000000000000000000000000..71064dde80cccb11f891cb7f5517cccc
 +          <text fg={props.theme.muted}>{stage() === "policy" ? editor().hint : "Tell OpenCode what to do differently"}</text>
 +        </Show>
 +        <Show when={compact() && stage() === "policy" && sessionScan(props.request)}>
-+          <text fg={props.theme.muted}>{editor().placeholder === "SEA" ? "SEA · all args + same drives · S · this scan" : "S · this scan, this session"}</text>
++          <text fg={props.theme.muted}>{editor().placeholder !== "SEA" ? "S · this scan, this session"
++            : props.request.metadata?.driveScanPipeline === true ? "SEA · exact command + folders · S · this scan"
++            : "SEA · all args + same folders · S · this scan"}</text>
 +        </Show>
 +        <Show when={state().error}><text fg={props.theme.permission}>{state().error}</text></Show>
 +        <Show when={typeof props.request.metadata?.driveScanWarning === "string"}>
@@ -12677,10 +12789,10 @@ index 0000000000000000000000000000000000000000..41ef2c806a00b84bec9048603b654d6b
 +})
 diff --git a/packages/tui/test/personalize-permission-render.test.tsx b/packages/tui/test/personalize-permission-render.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..49fcacb2f960f4640d8412792e9cb17b13758d3a
+index 0000000000000000000000000000000000000000..88b45dde058fc1ebb667090bfef6981f99e3183e
 --- /dev/null
 +++ b/packages/tui/test/personalize-permission-render.test.tsx
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,666 @@
 +/** @jsxImportSource @opentui/solid */
 +import { expect, test } from "bun:test"
 +import { testRender } from "@opentui/solid"
@@ -12945,7 +13057,7 @@ index 0000000000000000000000000000000000000000..49fcacb2f960f4640d8412792e9cb17b
 +
 +  for (const kind of ["cross", "possible"] as const) {
 +    const resolved = kind === "cross"
-+    const boundary = { driveScanBoundary: "b".repeat(64), ...(resolved ? { driveScanVolumes: "a".repeat(64) } : {}) }
++    const boundary = { driveScanBoundary: "b".repeat(64), ...(resolved ? { driveScanFolders: "a".repeat(64) } : {}) }
 +    test(`${surface}: ${kind} Custom cannot grant CRUD on the shell working directory`, async () => {
 +      await using state = await tmpdir()
 +      const shell = request("per_scan_crud")
@@ -12986,7 +13098,7 @@ index 0000000000000000000000000000000000000000..49fcacb2f960f4640d8412792e9cb17b
 +        expect(frame).toContain(warning)
 +        expect(frame).toContain("Allow once")
 +        expect(frame).toContain(reason)
-+        expect(frame).toContain(resolved ? "SEA (all args + same drives)" : "This scan (session)")
++        expect(frame).toContain(resolved ? "SEA (all args + same folders)" : "This scan (session)")
 +        if (!resolved) expect(frame).not.toContain("SEA")
 +        expect(frame).toContain("Custom")
 +        expect(frame).not.toContain("Custom CRUD")
@@ -13015,6 +13127,38 @@ index 0000000000000000000000000000000000000000..49fcacb2f960f4640d8412792e9cb17b
 +      }
 +    })
 +  }
++
++  test(`${surface}: a cross-drive folder pipeline offers folder SEA and a root cannot retain it`, async () => {
++    await using state = await tmpdir()
++    const shell = request("per_folder")
++    const command = "gci X:/extbins/opencode/shell/ | Select-Object Name"
++    const warning = "Cross-drive scan: D:\\tmp\\a -> X:\\extbins\\opencode\\shell (gci)"
++    const folder = { ...shell, resources: [command], metadata: { ...shell.metadata, unknownCommand: command,
++      driveScanWarning: warning, driveScanKind: "cross", driveScanPipeline: true,
++      driveScanFolders: "a".repeat(64), driveScanBoundary: "b".repeat(64) } }
++    const view = await mount(surface, state.path, [folder])
++    try {
++      const frame = await view.frame()
++      expect(frame).toContain(warning)
++      expect(frame).toContain("SEA (exact command + folders)")
++      expect(frame).not.toContain("all args")
++      view.app.mockInput.pressArrow("right")
++      await view.enter()
++      await view.app.waitFor(() => view.sent.length === 1)
++      expect(view.sent[0]).toMatchObject({ requestID: shell.id, decision: { scope: "session", policy: "Folder=SEA" } })
++      const root = request("per_root")
++      const rootCommand = "gci X:/ -Recurse"
++      view.replace({ ...root, resources: [rootCommand], metadata: { ...root.metadata, unknownCommand: rootCommand,
++        driveScanWarning: "Whole-drive scan: D:\\tmp\\a -> X:\\ (gci, recursive)", driveScanKind: "whole", required: true } })
++      const next = await view.frame()
++      expect(next).toContain("Whole-drive scan")
++      expect(next).toMatch(/Allow once\s+Deny/)
++      expect(next).not.toMatch(/Cross-drive|SEA|Custom/)
++    } finally {
++      for (const pending of view.pending) pending.resolve()
++      view.close()
++    }
++  })
 +
 +  test(`${surface}: required unknown commands offer only once or deny`, async () => {
 +    await using state = await tmpdir()
@@ -14281,10 +14425,10 @@ index 0000000000000000000000000000000000000000..a5cdd2a48ace9700c790b0fa0698b685
 +}
 diff --git a/packages/core/test/permission/service.node-suite.mjs b/packages/core/test/permission/service.node-suite.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7abd20c8c9e6d1be3f2c6a1104e8bfa0dc0bcf1a
+index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd753259e3adc4
 --- /dev/null
 +++ b/packages/core/test/permission/service.node-suite.mjs
-@@ -0,0 +1,1139 @@
+@@ -0,0 +1,1195 @@
 +// Executed by service.node.test.mjs in Node, including during Bun discovery.
 +import { test } from "node:test"
 +import assert from "node:assert/strict"
@@ -14746,7 +14890,7 @@ index 0000000000000000000000000000000000000000..7abd20c8c9e6d1be3f2c6a1104e8bfa0
 +      if (request.resources[0] === "rg needle X:/docs")
 +        assert.match(item.request.message, /Command already approved\. Drive scan approval required\./)
 +      if (request.resources[0].startsWith("python -c")) {
-+        assert.equal(item.request.metadata.driveScanVolumes, undefined)
++        assert.equal(item.request.metadata.driveScanFolders, undefined)
 +        const invalid = yield* service.reply({ requestID: item.request.id,
 +          reply: { scope: "session", policy: "Command+Scan=SEA" } }).pipe(Effect.flip)
 +        assert.equal(invalid._tag, "Permission.InvalidPolicyError")
@@ -14833,7 +14977,62 @@ index 0000000000000000000000000000000000000000..7abd20c8c9e6d1be3f2c6a1104e8bfa0
 +  }), isolated)
 +})
 +
-+test("combined SEA reuses changed arguments only on the approved volumes; neither record authorizes a file", async () => {
++test("PowerShell folder scans: files, folder pipelines and volume roots keep distinct permissions", async () => {
++  const isolated = fixture(SessionTable, EventSequenceTable)
++  const id = "ses_folder_pipeline"
++  isolated.add(id)
++  const shell = command => ({
++    sessionID: id, agent: "build", action: "shell", resources: [command],
++    metadata: { filesystemEffects: "unknown", unknownCommand: command, unknownCwd: "D:/work", unknownShell: "pwsh" },
++  })
++  const pipeline = (folder, count = 1) =>
++    shell(`Get-ChildItem -LiteralPath '${folder}' -Recurse -Filter '*.out' | Sort-Object LastWriteTime | Select-Object -First ${count}`)
++  const folder = "X:/extbins/opencode/shell/"
++  await run(Effect.gen(function* () {
++    const service = yield* Permission.Service
++    const file = yield* pending(service, shell("Select-String -Path X:/out/sh.out -Pattern 'Y:/' | Select-Object -First 1"))
++    assert.equal(file.request.metadata.driveScanWarning, undefined)
++    yield* service.reply({ requestID: file.request.id, reply: "once" })
++    yield* Fiber.join(file.fiber)
++    const listing = yield* pending(service, shell("Get-ChildItem -LiteralPath 'X:\\extbins\\opencode\\shell\\'"))
++    assert.equal(listing.request.metadata.driveScanWarning, "Cross-drive scan: D:\\work -> X:\\extbins\\opencode\\shell (Get-ChildItem)")
++    yield* service.reply({ requestID: listing.request.id, reply: { scope: "session", policy: "SEA" } })
++    yield* Fiber.join(listing.fiber)
++    assert.equal(yield* service.allows(shell("Get-ChildItem -Force X:/extbins/opencode/shell")), true)
++    assert.equal(yield* service.allows(shell("Get-ChildItem -Force X:/extbins/opencode")), false)
++    assert.equal(yield* service.allows(shell("Get-ChildItem -Recurse X:/extbins/opencode/shell")), false)
++    const scan = yield* pending(service, pipeline(folder))
++    assert.equal(scan.request.metadata.driveScanKind, "cross")
++    assert.equal(scan.request.metadata.driveScanWarning, "Cross-drive scan: D:\\work -> X:\\extbins\\opencode\\shell (Get-ChildItem, recursive)")
++    assert.match(scan.request.metadata.driveScanFolders, /^[a-f0-9]{64}$/)
++    assert.equal(scan.request.metadata.driveScanPipeline, true)
++    assert.equal((yield* service.reply({ requestID: scan.request.id, reply: { scope: "session", policy: "Command+Scan=SEA" } })
++      .pipe(Effect.flip))._tag, "Permission.InvalidPolicyError")
++    yield* service.reply({ requestID: scan.request.id, reply: { scope: "session", policy: "Folder=SEA" } })
++    yield* Fiber.join(scan.fiber)
++    assert.equal(yield* service.allows(pipeline(folder)), true)
++    assert.equal(yield* service.allows(pipeline(folder, 2)), false, "no new pipeline execution grant")
++    assert.equal(yield* service.allows(input(id, "read", [folder + "file.out"])), false)
++    const local = yield* pending(service, shell("git status"))
++    yield* service.reply({ requestID: local.request.id, reply: { scope: "session", policy: "Unknown=All" } })
++    yield* Fiber.join(local.fiber)
++    assert.equal(yield* service.allows(pipeline(folder, 2)), true, "separate command consent plus the same folder")
++    assert.equal(yield* service.allows(pipeline("X:/extbins/opencode/other/")), false)
++    assert.equal(yield* service.allows(pipeline("X:/extbins/opencode/")), false)
++    const root = yield* pending(service, pipeline("X:/"))
++    assert.equal(root.request.metadata.driveScanWarning, "Whole-drive scan: D:\\work -> X:\\ (Get-ChildItem, recursive)")
++    assert.equal(root.request.metadata.required, true)
++    assert.equal(root.request.metadata.driveScanFolders, undefined)
++    for (const policy of ["SEA", "Folder=SEA", "Scan=S", "Command+Scan=SEA"])
++      assert.equal((yield* service.reply({ requestID: root.request.id, reply: { scope: "session", policy } })
++        .pipe(Effect.flip))._tag, "Permission.InvalidPolicyError")
++    yield* service.reply({ requestID: root.request.id, reply: "once" })
++    yield* Fiber.join(root.fiber)
++    assert.equal(yield* service.allows(pipeline("X:/")), false)
++  }), isolated)
++})
++
++test("combined SEA reuses changed arguments only for the approved folders; neither record authorizes a file", async () => {
 +  const isolated = fixture(SessionTable, EventSequenceTable)
 +  const id = "ses_combined_scan"
 +  isolated.add(id)
@@ -14844,15 +15043,15 @@ index 0000000000000000000000000000000000000000..7abd20c8c9e6d1be3f2c6a1104e8bfa0
 +      unknownShell: "pwsh", unknownLookup: "lookup1", ...metadata },
 +  })
 +  const first = shell("inventory --search-root=C:/docs --pattern alpha")
-+  const changed = shell("inventory --search-root=C:/other --pattern beta")
++  const changed = shell("inventory --search-root=C:/docs/ --pattern beta")
 +  const local = shell("inventory --search-root=D:/work/src")
 +  await run(Effect.gen(function* () {
 +    const service = yield* Permission.Service
 +    const item = yield* pending(service, first)
 +    assert.match(item.request.message, /Command and drive scan approval required/)
-+    assert.match(item.request.metadata.driveScanVolumes, /^[a-f0-9]{64}$/)
++    assert.match(item.request.metadata.driveScanFolders, /^[a-f0-9]{64}$/)
 +    const queued = yield* service.ask(changed)
-+    const different = yield* service.ask(shell("inventory --search-root=Y:/docs --pattern alpha"))
++    const different = yield* service.ask(shell("inventory --search-root=C:/other --pattern alpha"))
 +    assert.equal(queued.effect, "ask")
 +    assert.equal(different.effect, "ask")
 +    yield* service.reply({ requestID: item.request.id, reply: { scope: "session", policy: "Command+Scan=SEA" } })
@@ -14869,6 +15068,7 @@ index 0000000000000000000000000000000000000000..7abd20c8c9e6d1be3f2c6a1104e8bfa0
 +    assert.equal(yield* service.allows(changed), true)
 +    for (const value of [
 +      ...["inventory --search-root=Y:/docs", "inventory --root=C:/docs --root=X:/data",
++        "inventory --root=C:/other", "inventory --root=C:/docs-old", "inventory --root=C:/docs --root=C:/other",
 +        "inventory --root=C:/docs --root=$unknown", "inventory --root=$unknown", "inventory --root=C:/",
 +        "inventory --root=C:/docs; Move-Item a b", "different --search-root=C:/docs"].map(command => shell(command)),
 +      shell(changed.resources[0], { unknownLookup: "lookup2" }),
@@ -17928,10 +18128,10 @@ index 0000000000000000000000000000000000000000..fea62a78fb90a02ceed9702cdd7ef397
 +}
 diff --git a/packages/core/src/personalize/drive-scan.ts b/packages/core/src/personalize/drive-scan.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfdeb7cd99dd
+index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a8709dce776
 --- /dev/null
 +++ b/packages/core/src/personalize/drive-scan.ts
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,394 @@
 +import path from "node:path"
 +import { readFileSync } from "node:fs"
 +import type { Facts, RequestLike } from "@opencode/schema/personalize/permission-policy"
@@ -18029,11 +18229,27 @@ index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfde
 +    }
 +    if (quote && char === quote) quote = ""
 +    else if (!quote && (char === "'" || char === '"')) quote = char
-+    if (quote || !(char === ";" || char === "\n" || (splitPipes && char === "|"))) continue
++    if (quote || !(char === ";" || char === "\n" || (splitPipes && (char === "|" || char === "&")))) continue
 +    yield { start, end: i, incomplete: false }
 +    start = i + 1
 +  }
 +  yield { start, end: command.length, incomplete: !!quote }
++}
++
++// Literal command samples inside a Node stdin script are not PowerShell
++// statements. Use the string-free text only to decide whether to inspect
++// the original body. Keep real API calls, computed dispatch, child shells
++// and dynamic code (including interpolated templates) conservative.
++function powerShellStdin(command: string) {
++  return command.replace(/(^|[;\n])[ \t]*@'\r?\n((?:(?!'@)[^\n]*\n)*)'@[ \t]*\|[ \t]*node(?:\.exe)?[ \t]+-(?=[ \t]*(?:$|[;\r\n|]))/gi,
++    (match, separator, body: string) => {
++      if (/`|child_process|\]\s*\(/i.test(body)) return match
++      const code = body.replace(/'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*"/g, "''")
++      if (scanOperation(code) || /\b(?:getdrives|getlogicaldrives|exec\w*|spawn\w*|eval|fork|shell)\b/i.test(code)) return match
++      // Limit the exemption to literal data arrays. Never drop the rest
++      // of the script (in particular, a string passed to Function).
++      return separator + "node -\n" + body.replace(/\bof\s*\[\s*(?:(?:'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*")\s*,\s*)*(?:'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*")?\s*\]/g, "of []")
++    })
 +}
 +
 +// A quoted Select-String pattern is data, not a file operand. A filter fed
@@ -18084,23 +18300,43 @@ index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfde
 +  return false
 +}
 +
-+// Keep the complete command, including earlier directory changes. A scanner
-+// failure is not evidence of safety: inspect embedded paths in scripts too.
++// The stock lexer already supplied the file, pattern and traversal roles for
++// these stages. Do not feed their argv back into the opaque script heuristic.
++function residualScript(command: string, covered: Set<string>) {
++  if (!covered.size) return command
++  if (covered.has(command.trim())) return ""
++  let result = ""
++  for (const { start, end, incomplete } of powerShellParts(command, true)) {
++    const part = command.slice(start, end)
++    if (start) result += command[start - 1]
++    if (incomplete || !covered.has(part.trim())) result += part
++  }
++  return result
++}
++
 +function shellTargets(command: string, shell: string, cwd: string, keyword: string | undefined,
 +  check: (target: string, recursive?: boolean, operation?: string) => void, analysis: ReturnType<typeof shellReads>) {
 +  const program = path.win32.basename(shell).toLowerCase().replace(/\.exe$/, "")
-+  const { commands, reads, simple, unresolved: dynamic } = analysis
-+  if (!keyword && !reads.some(read => read.scope !== "content") && !dynamic && !/[\\/]\*\*|[a-z]:[\\/][^\s]*[*?]/i.test(command)) return
++  const { reads, unresolved: dynamic } = analysis
++  for (const read of reads) {
++    if (read.scope !== "content") check(absolute(read.path, cwd), read.scope === "recursive", read.operation)
++  }
++  const commands = analysis.commands.filter(part => !analysis.classified.has(part.resource))
++  if (!keyword && !/[\\/]\*\*|[a-z]:[\\/][^\s]*[*?]/i.test(command)) {
++    // The parser omits assignments. A literal assigned to a subsequently
++    // traversed variable is still evidence, unlike an unrelated file operand.
++    const variable = dynamic?.match(/^\$[\w:]+/)?.[0]
++    if (variable) for (const match of command.matchAll(/(?:^|[;\n])\s*(\$[\w:]+)\s*=\s*(['"])([^'"`$\r\n]+)\2\s*(?=;|\n|$)/g)) {
++      if (match[1]!.toLowerCase() === variable.toLowerCase()) check(absolute(match[3]!, cwd))
++    }
++    return dynamic
++  }
 +  if (commands.length === 1 && /^(?:echo|write-host|write-output|printf)$/i.test(commands[0]!.words[0] ?? "") &&
-+      !/[$`*?<>]/.test(command)) return
-+  const operation = keyword ?? "shell"
-+  check(cwd, false, `${operation} working directory`)
++      !/[$`*?<>]/.test(command)) return dynamic
 +  const enumeration = command.match(/\b(?:get-psdrive|getdrives|getlogicaldrives)\b/i)?.[0]
 +  let unresolved = dynamic ?? (enumeration && `drive enumeration (${enumeration}; unresolved drive)`)
-+  for (const read of reads) check(absolute(read.path, cwd), read.scope === "recursive", read.operation)
-+  // Only a literal argv with known operand roles can exclude pattern data.
-+  // Scripts, wrappers and unknown syntax retain the conservative fallback.
-+  if (simple && !dynamic && reads.length) return unresolved
++  const operation = keyword ?? "shell"
++  let explicit = false
 +  // MSYS/Git Bash spell drive roots /x; WSL uses /mnt/x.
 +  const target = (file: string) => absolute(
 +    /^[a-z]:/i.test(cwd) && /^(?:bash|sh|zsh)$/.test(program)
@@ -18123,6 +18359,7 @@ index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfde
 +      }
 +      if (linuxPath(cwd) || args.includes("--files") ||
 +          /^(?:[a-z]:|[\\/]|\.\.?(?:[\\/]|$))|[\\/]\.\.(?:[\\/]|$)/i.test(file)) {
++        explicit = true
 +        check(target(file), recursive, name)
 +        operands++
 +      }
@@ -18146,6 +18383,7 @@ index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfde
 +    if (/^[a-z]:$/i.test(prefix) && match[0].startsWith("=") &&
 +        /["'][a-z][\w-]*$/i.test(command.slice(0, match.index)) &&
 +        /^[ \t]+[a-z]/i.test(command.slice(match.index! + match[0].length))) return
++    explicit = true
 +    const quote = match[0][0]
 +    if (quote === "'" || quote === '"') {
 +      const start = match.index! + 1
@@ -18170,7 +18408,9 @@ index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfde
 +    .replace(/-replace\s+(['"])\\\\\1\s*,\s*(['"])\/\2/gi, "")
 +    .replace(/\.replace\(\s*(['"])[\\/]\1\s*,\s*(['"])[\\/]\2\s*\)/gi, "") : command
 +  if (/(?:^|[\s"'(])[/\\](?=$|[\s"')*])/.test(roots)) check(absolute("/", cwd))
-+  if (!commands.length && (/^(?:powershell|pwsh)$/.test(program) ? dynamicScan(command) : /[$`]|%[^%]+%/.test(command)))
++  else if (!explicit && !unresolved && !reads.some(read => read.scope !== "content"))
++    check(cwd, false, `${operation} working directory`)
++  if (!analysis.commands.length && (/^(?:powershell|pwsh)$/.test(program) ? dynamicScan(command) : /[$`]|%[^%]+%/.test(command)))
 +    unresolved ??= `dynamic path (${operation}; unresolved drive)`
 +  return unresolved
 +}
@@ -18193,17 +18433,14 @@ index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfde
 +  const boundaries = new Set<string>()
 +  let origin: string | undefined
 +  const destinations = new Map<string, string>()
++  const folders = new Set<string>()
 +  const partials = new Set<string>()
 +  const program = String(input.metadata?.unknownShell ?? "powershell")
-+  const raw = shell ? scanText(typeof input.metadata?.unknownCommand === "string"
-+    ? input.metadata.unknownCommand : input.resources.join(" ")) : ""
-+  const command = shell && /^(?:powershell|pwsh)(?:\.exe)?$/i.test(path.win32.basename(program)) ? powerShellScanText(raw) : raw
-+  const keyword = shell ? scanOperation(command) : undefined
-+  const operation = shell ? keyword ?? "shell"
-+    : facts?.access === "listing" ? "directory listing" : input.action
++  let operation = facts?.access === "listing" ? "directory listing" : input.action
 +  let cross = false
 +  let whole = false
 +  let resolvedOperands = false
++  let pipeline = false
 +  let unresolved: string | undefined
 +  const check = (file: string, recursive = false, action?: string) => {
 +    if (mounts === undefined && linuxPath(source)) mounts = linuxMounts(identities)
@@ -18211,6 +18448,7 @@ index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfde
 +    const drive = volume(file, mounts)
 +    const root = file.slice(drive === "/" ? 0 : drive.length)
 +    const reason = `${action ?? operation}${recursive ? ", recursive" : ""}`
++    if (shell && action) folders.add(JSON.stringify([file, action, recursive]))
 +    boundaries.add(origin)
 +    boundaries.add(drive)
 +    // A second target on another volume cannot downgrade an entire root.
@@ -18242,21 +18480,33 @@ index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfde
 +  if (shell) {
 +    const m = input.metadata
 +    const cwd = typeof m?.unknownCwd === "string" ? absolute(m.unknownCwd, source) : source
-+    const analysis = input[shellAnalysis] ?? shellReads(command, program, cwd)
++    const script = typeof m?.unknownCommand === "string" ? m.unknownCommand : input.resources.join(" ")
++    const analysis = input[shellAnalysis] ?? shellReads(script, program, cwd)
++    const raw = scanText(residualScript(script, analysis.covered))
++    const ps = /^(?:powershell|pwsh)(?:\.exe)?$/i.test(path.win32.basename(program))
++    const command = ps ? powerShellScanText(powerShellStdin(raw)) : raw
++    const keyword = scanOperation(command)
++    operation = keyword ?? analysis.unresolved?.match(/\(([^;]+);/)?.[1] ?? "shell"
 +    // Regex matches in embedded code can trigger a warning, but they are
 +    // not proof of a parsed file operand or a reusable executable scope.
-+    resolvedOperands = analysis.commands.length === 1 && analysis.reads.length > 0
++    pipeline = analysis.commands.length > 1
++    // Permit only parsed inputs and ordinary PowerShell result projections.
++    // No executable or script is inferred from a regex match in opaque code.
++    const known = pipeline && ps &&
++      command.split(/[;|\n]/).every(part => !part.trim() ||
++        /^\s*(?:select-object|sort-object|format-table|format-list|out-string|measure-object)(?:\s+[-\w.,*]+)*\s*$/i.test(part) ||
++        /^\s*(?:where-object|foreach-object)\s*\{\s*\$_(?:\.\w+)+(?:\s+-(?:eq|ne|gt|lt|ge|le|like|match)\s+(?:\d+|'[^']*'|"[^"$`]*"))?\s*\}\s*$/i.test(part))
++    resolvedOperands = (!command.trim() || known) && analysis.reads.some(read => read.scope !== "content")
 +    unresolved = shellTargets(command, program, cwd, keyword, check, analysis) ?? unresolved
 +  } else {
 +    for (const target of facts!.paths) check(absolute(target, source), input.metadata?.filesystemReadScope === "recursive")
 +  }
 +  if (mounts === null) unresolved ??= "unresolved drive: mount table unavailable"
 +  if (!destinations.size && !unresolved) return
-+  const kind = cross ? "Cross-drive" : destinations.size ? "Whole-drive" : "Possible cross-drive"
++  const kind = whole ? "Whole-drive" : cross ? "Cross-drive" : "Possible cross-drive"
 +  const triggers = [...destinations].map(([file, reason]) => `${displayPath(file)} (${reason})`)
 +  if (unresolved) triggers.push(unresolved)
-+  const warning = `${kind} scan: ${displayPath(source)} -> ${triggers.join("; ")}` +
-+    (whole && cross ? " · Includes a whole drive; one-time decision required." : "")
++  const warning = `${kind} scan: ${displayPath(source)} -> ${triggers.join("; ")}`
 +  // Reveal control and direction-changing characters without executing them.
 +  const volumes = [...boundaries].sort().map(root => [root, identities.get(root)])
 +  return {
@@ -18265,8 +18515,11 @@ index 0000000000000000000000000000000000000000..2971b0d6d6ddc11f0012d84bff2cdfde
 +      char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`),
 +    // The caller hashes raw identities; escaped presentation is not a key.
 +    boundary: [source, [...destinations], unresolved, volumes],
-+    // Do not mint a reusable volume identity for even one unknown target.
-+    volumeBoundary: resolvedOperands && cross && !whole && !unresolved ? [source, volumes] : undefined,
++    // Bind to actual folders, operation and mount identities, not a whole
++    // volume. Pattern changes are fine; a sibling or parent is a new scan.
++    folderBoundary: resolvedOperands && cross && !whole && !unresolved
++      ? [source, volumes, [...folders].sort()] : undefined,
++    pipeline,
 +  }
 +}
 +
@@ -18344,10 +18597,10 @@ index 0000000000000000000000000000000000000000..c968b9d5f80e022264e844b69d31d7cc
 +}
 diff --git a/packages/core/src/personalize/shell-reads.ts b/packages/core/src/personalize/shell-reads.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..1f3ee33ef337893915dbae4766d5ea1b59dc459c
+index 0000000000000000000000000000000000000000..507af1001c7f6abde311b310cbd673b0080a3116
 --- /dev/null
 +++ b/packages/core/src/personalize/shell-reads.ts
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,242 @@
 +import path from "node:path"
 +import { scan, scanPowerShell } from "../shell/scan.js"
 +
@@ -18366,7 +18619,7 @@ index 0000000000000000000000000000000000000000..1f3ee33ef337893915dbae4766d5ea1b
 +const patterns = /^(?:rg|ripgrep|grep|[efrz]grep|ugrep|ag|ack|ack-grep|pt|sift|fd|fdfind|findstr|select-string|sls)$/i
 +const listings = /^(?:ls|dir|gci|get-childitem|lsd|eza|exa|vdir|ll)$/i
 +const trees = /^(?:find|gfind|tree|du|gdu|ncdu|dust|broot|walk|robocopy)$/i
-+const contents = /^(?:get-item|get-content|gc|cat|bat|batcat|head|tail|less|more|wc|get-filehash|md5sum|sha1sum|sha256sum)$/i
++const contents = /^(?:get-item|get-content|test-path|resolve-path|gc|cat|bat|batcat|head|tail|less|more|wc|get-filehash|md5sum|sha1sum|sha256sum)$/i
 +const arrayPaths = /^(?:gci|dir|ls|get-childitem|get-content|gc|sls|select-string)$/i
 +const rootOption = /^(?:--(?:(?:search|scan|base|input|source|start|include)-)?(?:path|root|dir|directory)|-literalpath|-path|-lp)(?:[=:](.*))?$/i
 +const traversal = /^(?:--(?:recursive|recurse|files|tree|walk|scan|search|list-files)|-rec(?:u|ur|urs|urse)?)$/i
@@ -18388,7 +18641,7 @@ index 0000000000000000000000000000000000000000..1f3ee33ef337893915dbae4766d5ea1b
 +  const select = /^(?:sls|select-string)$/i.test(name)
 +  const fd = /^(?:fd|fdfind)$/i.test(name)
 +  const grep = /^(?:[efrz]?grep|findstr)$/i.test(name)
-+  const recursive = generic || tree || recurse || (pattern && !grep && !select) ||
++  const recursive = generic || tree || (!content && !select && recurse) || (pattern && !grep && !select) ||
 +    flags.some(arg => ((listing || grep) && /^-[A-Za-z]*R[A-Za-z]*$/.test(arg)) || (grep && /^-[A-Za-z]*r[A-Za-z]*$/.test(arg)) ||
 +      (listing && ps && /^-r(?:e)?$/i.test(arg)) ||
 +      /^(?:dir|findstr)$/i.test(name) && /^\/s$/i.test(arg))
@@ -18499,25 +18752,16 @@ index 0000000000000000000000000000000000000000..1f3ee33ef337893915dbae4766d5ea1b
 +  const parsed = ps ? scanPowerShell(command) : scan(command, program === "bash" || program === "zsh" ? program : "posix")
 +  const commands = parsed.kind === "scanned" ? parsed.commands : []
 +  const windows = /^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(cwd)
-+  // An earlier command could have changed the environment. Only substitute
-+  // plain argv in the initial command, never a nested expression or script.
-+  const first = commands[0]
-+  if (ps && windows && env && first && command.trimStart().startsWith(first.resource) &&
-+      !/[`;\r\n]|\$\(/.test(first.resource)) {
-+    const arrays = arrayPaths.test(first.words[0] ?? "")
-+    first.words = first.words.map((word, i) => {
-+      if (!i || !word.includes("$")) return word
-+      const raw = first.rawWords[i] ?? ""
-+      if (arrays && raw === word && word.includes(","))
-+        return word.split(",").map(part => directoryArgument(part, part, env)).join(",")
-+      return directoryArgument(word, raw, env)
-+    })
-+  }
++  // The lexer can omit assignments. Walk a contiguous, read-only prefix of
++  // the original source, not just the list of commands it returned.
++  let stable = ps && windows && !!env
++  let cursor = 0
++  const covered = new Set<string>()
++  const classified = new Set<string>()
 +  const rules = windows ? path.win32 : path.posix
 +  const reads: Read[] = []
 +  let base: string | undefined = cwd
 +  let unresolved: string | undefined
-+  let simple = false
 +  const resolve = (value: string) => {
 +    if (!value || /[$`\0\r\n]|%[^%]+%|![^!]+!|^[~@]/.test(value)) return
 +    if (windows) {
@@ -18528,7 +18772,27 @@ index 0000000000000000000000000000000000000000..1f3ee33ef337893915dbae4766d5ea1b
 +    if (!base && (!rules.isAbsolute(value) || windows && !/^(?:[a-z]:|[\\/]{2})/i.test(value))) return
 +    return rules.resolve(base ?? cwd, value)
 +  }
-+  for (const { words, rawWords } of commands) {
++  for (const part of commands) {
++    const { resource, rawWords } = part
++    let words = part.words
++    if (stable && env) {
++      cursor += /^[\s;|]*/.exec(command.slice(cursor))![0].length
++      stable = command.startsWith(resource, cursor) && !/[`;\r\n{}]|\$\(/.test(resource.replace(/\$\{env:[\w()]+\}/gi, ""))
++      if (stable) {
++        cursor += resource.length
++        const arrays = arrayPaths.test(words[0] ?? "")
++        words = words.map((word, i) => {
++          if (!i || !word.includes("$")) return word
++          const raw = rawWords[i] ?? ""
++          if (arrays && raw === word && word.includes(","))
++            return word.split(",").map(part => directoryArgument(part, part, env)).join(",")
++          return directoryArgument(word, raw, env)
++        })
++        stable = /^(?:select-string|sls|get-content|gc|get-childitem|gci|get-item|select-object|sort-object)$/i.test(words[0] ?? "") &&
++          !/[<>]/.test(resource) && rawWords.every(word => /^'(?:[^']|'')*'$/.test(word) ||
++            !/[$`(){}]|^-(?:\w*variable|ov|pv|ev|wv|iv|pipelinev)\b/i.test(word))
++      }
++    }
 +    let index = 0
 +    while (/^(?:env|command|exec|sudo|nice|time|[\w]+=[\s\S]*)$/.test(words[index] ?? "")) index++
 +    const name = path.win32.basename(words[index] ?? "").replace(/\.exe$/i, "")
@@ -18540,22 +18804,30 @@ index 0000000000000000000000000000000000000000..1f3ee33ef337893915dbae4766d5ea1b
 +    }
 +    const inputs = operands(name, args, ps)
 +    if (!inputs) continue
-+    simple = !inputs.generic && commands.length === 1 && index === 0 && !/[`;&|<>()\r\n]|\$\(/.test(command.replace(/^\s*&\s+/, "")) &&
-+      !/^(?:g?find|robocopy)$/i.test(name) &&
-+      !args.some(arg => /^-(?:exec|execdir|ok|okdir|x|X|-[\w-]*(?:exec|pre))$/.test(arg))
++    classified.add(resource)
++    // Only remove a complete argv from the script fallback. A nested script,
++    // command substitution or executable option still needs inspection.
++    if (!/`|\$\(|[<>]|\r|\n/.test(resource) &&
++        !args.some(arg => /^-(?:exec|execdir|ok|okdir|x|X|-[\w-]*(?:exec|pre))(?:=|$)/.test(arg)) &&
++        !inputs.roots.some(root => inputs.scope !== "content" && /^[a-z]:$/i.test(root)) &&
++        !rawWords.some(word => !/^['"]/.test(word) && /[(){}]/.test(word.replace(/\$\{env:[\w()]+\}/gi, ""))) &&
++        !(inputs.generic && /[();|&]/.test(resource)))
++      covered.add(resource)
++    const literal = ps && arrayPaths.test(name) && args.some(arg => /^-(?:literalpath|lp)(?:$|:)/i.test(arg)) &&
++      !args.some(arg => /^-path(?:$|:)/i.test(arg))
 +    const add = (value: string, scope: Scope) => {
 +      if (value === "-") return
 +      if (windows) value = value.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\(?=[a-z]:\\)/i, "")
 +      // A glob can read descendants of its literal prefix, never a directory
 +      // named "*.ts". Do not guess a base for a variable or provider path.
-+      const wildcard = /[$`]|%[^%]+%|![^!]+!/.test(value) ? -1 : value.search(/[*?[]/)
++      const wildcard = literal || /[$`]|%[^%]+%|![^!]+!/.test(value) ? -1 : value.search(/[*?[]/)
 +      if (wildcard >= 0) {
 +        value = rules.dirname(value.slice(0, wildcard) + "_")
 +        scope = "recursive"
 +      }
 +      const file = resolve(value)
 +      if (!file) {
-+        if (scope === "content" && !patterns.test(name)) return
++        if (scope === "content" && (literal || !patterns.test(name))) return
 +        const variable = value.match(/\$(?:\{[\w:]+\}|[\w:]+)|%[\w:]+%|![\w:]+!/)?.[0]
 +        unresolved = `${variable ?? "dynamic path"} (${name}; unresolved drive)`
 +        return
@@ -18569,7 +18841,7 @@ index 0000000000000000000000000000000000000000..1f3ee33ef337893915dbae4766d5ea1b
 +    }
 +    for (const file of inputs.files) add(file, "content")
 +  }
-+  return { reads, unresolved, simple, commands }
++  return { reads, unresolved, classified, covered, commands }
 +}
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
 index f18c91372cda634a7bd566fc17f51d6bffa8c06f..cea40504c064a2fcbca3bb419878fe663729e75b 100644
