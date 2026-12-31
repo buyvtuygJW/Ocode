@@ -569,10 +569,10 @@ index 0000000000000000000000000000000000000000..3d6c103a8695421451d4ae88547c38a2
 +})
 diff --git a/.personalize/lifetime-effect.test.mjs b/.personalize/lifetime-effect.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..65020f4164be6ec7134b31aef709facfa54f36f1
+index 0000000000000000000000000000000000000000..d042263ad493fc918124f23325ef5389650d0cd0
 --- /dev/null
 +++ b/.personalize/lifetime-effect.test.mjs
-@@ -0,0 +1,497 @@
+@@ -0,0 +1,500 @@
 +import assert from "node:assert/strict"
 +import fs from "node:fs"
 +import path from "node:path"
@@ -937,6 +937,7 @@ index 0000000000000000000000000000000000000000..65020f4164be6ec7134b31aef709facf
 +
 +test("native commands show warnings, query status, and update without model/tool calls", async () => {
 +  let commandLayer, keyboard, request, toast, rendered
++  const activeDirectory = {}
 +  const client = { url: "http://localhost:28894", headers: { Authorization: "test-auth" }, connection: { status: () => "connected" } }
 +  const { decorate } = load("packages/tui/src/personalize/lifetime.ts", {
 +    "@opencode/plugin/tui": { Plugin: { define: (plugin) => plugin } },
@@ -945,6 +946,7 @@ index 0000000000000000000000000000000000000000..65020f4164be6ec7134b31aef709facf
 +    "@opencode/util/personalize-lifetime": { defaults, duration },
 +    "../context/client": { useClient: () => client },
 +    "./lifetime-state": { wake: { wake() {} } },
++    "./active-directory": { activeDirectory },
 +  }, ["decorate"], { fetch: async (url, options) => {
 +    request = { url: String(url), ...options }
 +    return { ok: true, json: async () => ({ hardMs: 1000, softMs: 10000, enabled: options.body === '{"enabled":true}' }) }
@@ -952,6 +954,7 @@ index 0000000000000000000000000000000000000000..65020f4164be6ec7134b31aef709facf
 +  const original = {}
 +  const plugins = decorate({ builtins: [original] }).builtins
 +  assert.equal(plugins[0], original)
++  assert.equal(plugins[1], activeDirectory)
 +  plugins.at(-1).setup({
 +    ui: { slot: ({ render }) => { rendered = render }, toast: { show: (value) => { toast = value } } },
 +    keymap: { layer: (factory) => { commandLayer = factory() } },
@@ -3739,16 +3742,17 @@ index 0000000000000000000000000000000000000000..1199b5bcf5820749ea21d26d778c911a
 +export const wake = new WakeGate(sleptAfter)
 diff --git a/packages/tui/src/personalize/lifetime.ts b/packages/tui/src/personalize/lifetime.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b2d5bd19912d769e801e191466fb1db591fadd6f
+index 0000000000000000000000000000000000000000..6e7e725878cc753ce442debc433e1dbba8ff952c
 --- /dev/null
 +++ b/packages/tui/src/personalize/lifetime.ts
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,104 @@
 +import { Plugin } from "@opencode/plugin/tui"
 +import { useKeyboard } from "@opentui/solid"
 +import { createEffect, createRoot } from "solid-js"
 +import { defaults, duration } from "@opencode/util/personalize-lifetime"
 +import { useClient } from "../context/client"
 +import { wake } from "./lifetime-state"
++import { activeDirectory } from "./active-directory"
 +
 +const commands = [
 +  {
@@ -3844,7 +3848,7 @@ index 0000000000000000000000000000000000000000..b2d5bd19912d769e801e191466fb1db5
 +})
 +
 +export function decorate(stock: typeof import("../plugin/builtins")) {
-+  return { builtins: [...stock.builtins, plugin] }
++  return { builtins: [...stock.builtins, activeDirectory, plugin] }
 +}
 diff --git a/packages/tui/src/personalize/logo.ts b/packages/tui/src/personalize/logo.ts
 new file mode 100644
@@ -5058,10 +5062,10 @@ index 0000000000000000000000000000000000000000..be571dad220619ee911a0b9c726bd4b8
 +})
 diff --git a/.personalize/permission-contract.test.mjs b/.personalize/permission-contract.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a756e67a24
+index 0000000000000000000000000000000000000000..bf44eb3df009d787bc9f69e51e7e6d1995fdd901
 --- /dev/null
 +++ b/.personalize/permission-contract.test.mjs
-@@ -0,0 +1,1474 @@
+@@ -0,0 +1,1574 @@
 +import assert from "node:assert/strict"
 +import { readFileSync, existsSync } from "node:fs"
 +import { stripTypeScriptTypes } from "node:module"
@@ -5160,6 +5164,44 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +  assert.equal(check("pwd", "/bin/sh", { ...local, machine: "gpu" }), undefined)
 +})
 +
++test("recursive and shallow project reads use folder permissions, not drive scan approval", () => {
++  const directory = String.raw`D:\tmp\a`
++  const folder = String.raw`X:\extbins\opencode\shell\a0c0a1eb367e4f515c063489b24f4800bbb59b5b`
++  const check = (command, cwd = directory) => driveScanWarning(directory, { action: "shell", resources: [command],
++    metadata: { unknownCommand: command, unknownCwd: cwd, unknownShell: "powershell.exe" } })
++  const list = `Get-ChildItem -LiteralPath '${folder}'`
++  for (const command of [
++    list, `${list} -Force -File | Sort-Object LastWriteTime -Descending | Select-Object -First 5`,
++    `${list} -ReadOnly`, `${list} -Recurse:$false`, `gci -LiteralPath 'X:\\My Folder\\' -Force`,
++    `Get-ChildItem -Path ${folder} -Filter '*.out'`, "gci -Directory C:/data", "dir Y:/a", "ls X:/folder",
++    "gci X:/docs,Y:/logs", "gci X:/docs | Where-Object { $_.Length -gt 0 }", "ls -ReadOnly X:/docs",
++  ]) assert.equal(check(command), undefined, command)
++  assert.equal(check("gci .", folder), undefined)
++  assert.equal(check(`${list}; gci Y:/other -Recurse`), undefined)
++  assert.equal(check(`${list} -Recurse -Filter '*.out' | Sort-Object LastWriteTime | Select-Object -First 5`), undefined)
++  assert.equal(check("gci . -Recurse", folder), undefined)
++  for (const action of ["glob", "grep", "read"]) {
++    const search = paths => driveScanWarning(directory, { action, resources: ["*.ts"],
++      metadata: { filesystemReadScope: "recursive" } }, { operations: ["read"], paths, access: "content" })
++    assert.equal(search([folder, "Y:/lib"]), undefined)
++    for (const paths of [[folder, "Y:/lib/.."], ["Y:/", folder]])
++      assert.match(search(paths), /^Whole-drive scan: .* -> Y:\\ /)
++  }
++  assert.match(check(`${list}; gci -Recurse $target`), /^Possible cross-drive scan: .* -> \$target /)
++  for (const arg of ["-Recurse", "-r", "-Recurse:$true", "-Rec:$true", "-Depth 2", "-Depth:2", "-Dept 2"]) {
++    assert.equal(shellInputs.shellReads(`${list} ${arg}`, "pwsh", directory).reads[0].scope, "recursive", arg)
++    assert.equal(check(`${list} ${arg}`), undefined, arg)
++  }
++  for (const head of ["ls", "ls.exe"]) {
++    assert.equal(shellInputs.shellReads(`${head} -lR X:/docs`, "pwsh", directory).reads[0].scope, "recursive")
++    assert.equal(check(`${head} -lR X:/docs`), undefined)
++  }
++  assert.match(check(`${list}; node -e "require('fs').readdirSync('X:/docs')"`), /X:\\docs \(readdirSync\)/)
++  for (const command of ["gci X:/", "gci X:/docs/..", `${list}; gci Y:/`, "gci X:/docs,Y:/", "gci X:/*",
++    `gci Y:/ -Recurse; ${list} -Recurse`, "gci -Recurse X:/docs,Y:/", "gci -Recurse X:/docs/.."])
++    assert.match(check(command), /^Whole-drive scan:/, command)
++})
++
 +test("drive boundaries use the location, not a shell-selected cwd or a literal pattern", () => {
 +  const shell = (command, cwd = "D:/work", program = "powershell.exe") =>
 +    driveScanWarning("D:/work", { action: "shell", resources: [command],
@@ -5169,27 +5211,35 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +    "rg -n 'X:/data' docs", "Write-Output 'Get-ChildItem X:\\data'", "cat X:/docs/one.txt",
 +  ]) assert.equal(shell(command), undefined, command)
 +  for (const command of [
-+    "Get-ChildItem -Path X:\\data -Recurse", "ls X:\\docs",
-+    "gci '\\\\?\\X:\\docs'", "cmd /c dir X:\\docs", "rg needle x:/data",
++    "Get-ChildItem -Path X:\\data -Recurse", "ls -Recurse X:\\docs",
++    "gci '\\\\?\\X:\\docs' -Recurse", "rg needle x:/data",
++    "gci X:/test/../project -Recurse", "gci 'X:/Program Files-old' -Recurse",
++    "gci 'X:/project/Program Files' -Recurse", "gci -Recurse //server/share/project",
++  ]) assert.equal(shell(command), undefined, command)
++  for (const command of [
++    "cmd /c dir X:\\docs",
 +    "node -e \"require('fs').readdirSync('X:/docs')\"",
 +  ]) assert.match(shell(command), /Cross-drive scan: D:\\work -> X:\\/, command)
 +  for (const command of ["dir /s x:\\", "rg --files X:/", "find /mnt/x -type f", "gci X:/ -Recurse",
-+    "gci X:/folder/..", "rg --files X:/ | Select-Object Name", "tree X:"])
++    "gci X:/folder/..", "rg --files X:/ | Select-Object Name", "tree X:", "gci -Recurse 'X:/Program Files',X:/"])
 +    assert.match(shell(command), /^Whole-drive scan: D:\\work -> X:\\/, command)
-+  assert.equal(shell("Get-ChildItem -LiteralPath 'X:\\Private Docs\\Accounts' -Recurse"),
-+    "Cross-drive scan: D:\\work -> X:\\Private Docs\\Accounts (Get-ChildItem, recursive)")
-+  assert.equal(shell("rg -n 'not-a-path' X:/docs/finance X:/docs/admin"),
-+    "Cross-drive scan: D:\\work -> X:\\docs\\finance (rg, recursive); X:\\docs\\admin (rg, recursive)")
-+  assert.equal(shell("rg --files .", "X:/other/project"),
-+    "Cross-drive scan: D:\\work -> X:\\other\\project (rg, recursive)")
-+  assert.match(shell("rg --files src", "X:/other/project"), /X:\\other\\project\\src \(rg, recursive\)/)
++  for (const target of ["D:/Program Files", "X:/src/../pRoGrAm FiLeS (x86)/bin", "X:/Windows/System32",
++    "X:/PROGRA~1/App", "D:/ProgramData"]) {
++    for (const args of [`'${target}'`, `X:/src,'${target}'`, `'${target}',X:/src`])
++      assert.match(shell(`gci -Recurse ${args}`), /^Protected folder scan:/, args)
++  }
++  assert.equal(shell("Get-ChildItem -LiteralPath 'X:\\Private Docs\\Accounts' -Recurse"), undefined)
++  assert.equal(shell("rg -n 'not-a-path' X:/docs/finance X:/docs/admin"), undefined)
++  assert.equal(shell("rg --files .", "X:/other/project"), undefined)
++  assert.equal(shell("rg --files src", "X:/other/project"), undefined)
 +  assert.equal(shell(`python -c "import os; print(list(os.walk('X:/Private Docs/Accounts')))"`),
 +    "Cross-drive scan: D:\\work -> X:\\Private Docs\\Accounts (walk)")
 +  assert.match(shell("Get-ChildItem -Recurse $path"), /\$path.*Get-ChildItem.*unresolved drive/)
-+  assert.doesNotMatch(shell("rg -n 'do-not-copy-this-pattern' X:/docs"), /do-not-copy/)
-+  assert.match(shell("ls -R .", "X:/docs", "/bin/bash"), /Cross-drive scan/)
-+  assert.match(shell("find /x/docs", "D:/work", "bash.exe"), /Cross-drive scan/)
-+  assert.equal(shell("gci X:/docs", "D:/"), "Cross-drive scan: D:\\work -> X:\\docs (gci)")
++  assert.doesNotMatch(shell("rg -n 'do-not-copy-this-pattern' X:/Windows"), /do-not-copy/)
++  assert.equal(shell("ls -R .", "X:/docs", "/bin/bash"), undefined)
++  assert.equal(shell("find /x/docs", "D:/work", "bash.exe"), undefined)
++  assert.equal(shell("gci X:/docs", "D:/"), undefined)
++  assert.equal(shell("gci '\\\\?\\X:\\docs'"), undefined)
 +  assert.match(shell("rg --files .."), /Whole-drive scan/)
 +  assert.match(shell("Get-ChildItem -Recurse $path"), /unresolved drive/)
 +  assert.match(shell("Get-PSDrive | ForEach-Object { gci $_.Root -Recurse }"), /unresolved drive/)
@@ -5197,9 +5247,13 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +    { operations: ["read"], paths: [file], access: "listing", machine })
 +  assert.match(listing("D:/work", "D:/"), /Whole-drive scan/)
 +  assert.match(listing("/home/dev", "/"), /Whole-drive scan/)
-+  assert.equal(listing("D:/work", "\\\\server\\share\\docs"),
-+    "Cross-drive scan: D:\\work -> \\\\server\\share\\docs (directory listing)")
-+  const unsafe = listing("D:/work", "X:/private/\x1b[2J\u202efiles\nbad")
++  assert.equal(listing("D:/work", "\\\\server\\share\\docs"), undefined)
++  assert.match(listing("D:/work", "\\\\server\\share"), /^Whole-drive scan:/)
++  assert.match(listing("D:/work", "//server/C$/Windows"), /^Protected folder scan:/)
++  assert.match(shell("gci -Recurse '//server/C$/Windows'"), /unresolved drive/)
++  assert.equal(listing("D:/work", "X:/docs"), undefined)
++  assert.match(listing("D:/work", "X:/"), /^Whole-drive scan:/)
++  const unsafe = listing("D:/work", "//server/admin$/private/\x1b[2J\u202efiles\nbad")
 +  assert.doesNotMatch(unsafe, /[\x1b\u202e\n]/)
 +  assert.match(unsafe, /private.*\\u001b.*\\u202e.*files\\u000abad/)
 +  assert.equal(listing("D:/work", "D:/work/src"), undefined)
@@ -5274,24 +5328,27 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +  assert.equal(shell("echo hello"), undefined)
 +  assert.equal(listing("/media/My Disk", false, "other-machine"), undefined)
 +  assert.equal(reads, 0)
-+  assert.match(listing("/media/My Disk/docs"), /Cross-drive scan: \/work\/project -> \/media\/My Disk/)
++  assert.equal(listing("/media/My Disk/docs"), undefined)
 +  assert.equal(reads, 1)
++  assert.match(listing("/media/My Disk"), /^Whole-drive scan:/)
 +  assert.match(listing("/work"), /Whole-drive scan/)
-+  assert.match(listing("/workbench"), /Cross-drive scan/)
-+  assert.match(listing("/Work"), /Cross-drive scan/)
++  assert.equal(listing("/workbench"), undefined)
++  assert.equal(listing("/Work"), undefined)
 +  assert.equal(listing("/work/project/src"), undefined)
 +  assert.equal(listing(directory), undefined)
 +  assert.match(listing(directory, true), /\/work\/project\/vendor .*under \/work\/project/)
-+  assert.match(listing("/mnt/d/nested/files"), /\/mnt\/d\/nested/)
-+  assert.match(listing("/Case\\Name/docs"), /Case\\Name/)
-+  assert.match(shell("find 'vendor/lib' -type f"), /vendor/)
++  assert.equal(listing("/mnt/d/nested/files", true), undefined)
++  assert.match(listing("/mnt/d/nested"), /^Whole-drive scan:/)
++  assert.equal(listing("/Case\\Name/docs"), undefined)
++  assert.match(listing("/Case\\Name"), /^Whole-drive scan:/)
++  assert.equal(shell("find 'vendor/lib' -type f"), undefined)
 +  assert.match(shell("rg --files vendor"), /vendor/)
 +  assert.match(shell("find ."), /vendor/)
 +  assert.match(shell("find -type f"), /vendor/)
 +  assert.match(shell("rg needle"), /vendor/)
-+  assert.equal(shell("find '/media/My Disk/docs'"),
-+    "Cross-drive scan: /work/project -> /media/My Disk/docs (find, recursive; mount /media/My Disk)")
-+  assert.match(shell("ls -l .", "/media/My Disk/docs"), /My Disk/)
++  assert.equal(shell("find '/media/My Disk/docs'"), undefined)
++  assert.equal(shell("ls -l .", "/media/My Disk/docs"), undefined)
++  assert.match(shell("find /proc/self"), /^Protected folder scan:/)
 +  assert.match(shell("bash -lc 'find /mnt/d/nested'"), /\/mnt\/d\/nested/)
 +  assert.equal(shell("rg -n '/media/My Disk' src"), undefined)
 +  assert.equal(shell("rg --files src"), undefined)
@@ -5371,19 +5428,20 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +    assert.equal(check(`${git} ${subcommand}`), undefined, subcommand)
 +  for (const head of [String.raw`& 'Z:\Tool Kit\rg.exe'`, `Z:/tools/rg.exe`, `& "\\\\host\\share\\rg.exe"`]) {
 +    assert.equal(check(`${head} --files D:/work`), undefined, head)
-+    assert.match(check(`${head} --files X:/docs`), /X:\\docs/, head)
++    assert.equal(check(`${head} --files X:/docs`), undefined, head)
 +    assert.match(check(`${head} --files X:/`), /^Whole-drive scan:/, head)
 +  }
-+  const mixed = check(`${script}; Get-ChildItem X:/docs -Recurse`)
-+  assert.match(mixed, /X:\\docs/)
++  assert.equal(check(`${script}; Get-ChildItem X:/docs -Recurse`), undefined)
++  const mixed = check(`${script}; Get-ChildItem X:/Windows -Recurse`)
++  assert.match(mixed, /X:\\Windows/)
 +  assert.doesNotMatch(mixed, /PortableGit|whole drive|unresolved drive/)
 +  assert.match(check(`${git} ls-tree HEAD; gci -Recurse $path`), /Possible cross-drive/)
 +  assert.match(check(`${git} ls-files; gci -Recurse '/'`), /Whole-drive scan/)
-+  assert.match(check(`gci -Recurse 'Z:/tools/git.exe'`), /Z:\\tools\\git.exe/)
++  assert.equal(check(`gci -Recurse 'Z:/tools/git.exe'`), undefined)
 +  assert.match(check(`$p='X:/docs'; ${git} ls-tree HEAD; gci -Recurse $p`), /X:\\docs/)
 +  assert.match(check(`${git} ls-tree HEAD; node -e "require('fs').readdirSync('X:/docs')"`), /X:\\docs/)
-+  assert.match(check(`ls X:/docs`), /Cross-drive scan/)
-+  assert.match(check(`tree X:/docs`), /Cross-drive scan/)
++  assert.equal(check(`ls X:/docs`), undefined)
++  assert.equal(check(`tree X:/docs`), undefined)
 +})
 +
 +const checkPowerShell = (command, cwd = "D:/Prog/own/mixed/publicgitrepo/ocode/deltav15") =>
@@ -5399,7 +5457,7 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +  assert.equal(checkPowerShell("Select-String -LiteralPath .\\file -Pattern 'X:/data|end$' -AllMatches"), undefined)
 +  assert.equal(checkPowerShell("Get-Content file | Select-String -Quiet 'X:/data|end$'"), undefined)
 +  assert.match(checkPowerShell(`${script}; gci -Recurse $target`), /Possible cross-drive/)
-+  assert.match(checkPowerShell("gci -Recurse X:/docs | Select-String 'end$'"), /X:\\docs/)
++  assert.equal(checkPowerShell("gci -Recurse X:/docs | Select-String 'end$'"), undefined)
 +  assert.match(checkPowerShell("Select-String -Pattern 'end$' -Path $files"), /unresolved drive/)
 +  assert.equal(checkPowerShell("Select-String -Path 'X:/docs' -Pattern 'end$'"), undefined)
 +  assert.equal(checkPowerShell("Get-Content f | Select-String -Pattern 'end$' -Path '/'"), undefined)
@@ -5418,9 +5476,9 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +    `gci .; ${file}; Write-Host 'X:/not-a-target'`, "rg -f X:/terms.txt D:/src | Select-Object Name",
 +    "rg 'X:/' D:/src; gci D:/work", "Get-Content X:/folder/file; gci . -Recurse"])
 +    assert.equal(checkPowerShell(command), undefined, command)
-+  assert.match(checkPowerShell("Select-String -Path X:/out/*.out -Pattern needle"), /^Cross-drive scan: .* -> X:\\out \(Select-String, recursive\)$/)
++  assert.equal(checkPowerShell("Select-String -Path X:/out/*.out -Pattern needle"), undefined)
 +  assert.match(checkPowerShell("Select-String -Path X:/*.out -Pattern needle"), /^Whole-drive scan:/)
-+  assert.match(checkPowerShell(`${file}; gci Y:/docs -Recurse`), /^Cross-drive scan: .* -> Y:\\docs \(gci, recursive\)$/)
++  assert.equal(checkPowerShell(`${file}; gci Y:/docs -Recurse`), undefined)
 +  assert.match(checkPowerShell(`${file}; gci -Recurse $target`), /^Possible cross-drive scan: .* -> \$target \(gci; unresolved drive\)$/)
 +  assert.match(checkPowerShell(`${file}; node -e "require('fs').readdirSync('Y:/')"`), /^Whole-drive scan: .* -> Y:\\ \(readdirSync\)$/)
 +  assert.match(checkPowerShell(`Get-Content file | Select-String "$(gci X:/docs)"`), /^Cross-drive scan: .* -> X:\\docs \(gci\)$/)
@@ -5432,7 +5490,8 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +    "gci X:/extbins/opencode/shell/ -Recurse", "Get-ChildItem $env:APPDATA", "Get-PSDrive | ForEach-Object { gci $_.Root }"]) {
 +    const data = script(`for (const command of ['${sample}']) console.log(shellReads(command))`)
 +    assert.equal(checkPowerShell(data), undefined, sample)
-+    assert.match(checkPowerShell(`${data}; gci Y:/docs -Recurse`), /^Cross-drive scan: .* -> Y:\\docs \(gci, recursive\)$/)
++    assert.equal(checkPowerShell(`${data}; gci Y:/docs -Recurse`), undefined)
++    assert.match(checkPowerShell(`${data}; gci Y:/ -Recurse`), /^Whole-drive scan:/)
 +  }
 +  assert.match(checkPowerShell(script("require('node:fs').readdirSync('X:/docs')")), /^Cross-drive scan: .* -> X:\\docs/)
 +  assert.match(checkPowerShell(script("require('node:fs').readdirSync('X:/')")), /^Whole-drive scan:/)
@@ -5457,8 +5516,7 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +    assert.deepEqual(seen.map(item => item.action), ["read", "read", "shell"])
 +    assert.deepEqual(seen.slice(0, 2).map(item => [policy.readFacts(item).paths, policy.readFacts(item).access]),
 +      [[[file], "content"], [[app], "listing"]])
-+    assert.equal(driveScanWarning(target.absolute, seen[2]), app.startsWith("D:") ? undefined :
-+      `Cross-drive scan: D:\\tmp\\a -> ${app} (Get-ChildItem)`)
++    assert.equal(driveScanWarning(target.absolute, seen[2]), undefined)
 +  }
 +  for (const before of ["$env:APPDATA='Y:/'", "Set-Item Env:APPDATA Y:/", "Invoke-Expression $change"]) {
 +    const result = shellInputs.shellReads(`${search}; ${before}; gci $env:APPDATA -Recurse`, "pwsh", target.absolute, { APPDATA: "D:/old" })
@@ -5479,7 +5537,7 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +  assert.equal(checkPowerShell(`${git} ls-tree -r HEAD | ${filter}`), undefined)
 +  assert.match(checkPowerShell(`${script}; gci -LiteralPath '/'`), /Whole-drive/)
 +  assert.match(checkPowerShell(`${script}; gci -LiteralPath '\\'`), /Whole-drive/)
-+  assert.match(checkPowerShell(`${script}; gci -Recurse X:/archive`), /X:\\archive/)
++  assert.equal(checkPowerShell(`${script}; gci -Recurse X:/archive`), undefined)
 +  assert.match(checkPowerShell(`${normalize}; gci -Recurse $core`), /unresolved drive/)
 +})
 +
@@ -5493,13 +5551,13 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +  assert.equal(check(diagnostic), undefined)
 +  assert.equal(check(diagnostic.replaceAll("only read recursive", "Show Recursive Results")), undefined)
 +  assert.equal(check(`Get-Process | Where-Object { $_.Id -gt 0 }`), undefined)
-+  assert.match(check(`Get-ChildItem -Recurse S:/docs | Where-Object { $_.Length -gt 0 }`), /Cross-drive scan/)
-+  assert.match(check(`where.exe /R S:/docs runner.exe`), /Cross-drive scan/)
++  assert.equal(check(`Get-ChildItem -Recurse S:/docs | Where-Object { $_.Length -gt 0 }`), undefined)
++  assert.equal(check(`where.exe /R S:/docs runner.exe`), undefined)
 +  assert.match(check(`scanner 'recursive' S:/docs`), /Cross-drive scan/)
-+  assert.match(check(`scanner --recursive S:/docs`), /Cross-drive scan/)
++  assert.equal(check(`scanner --recursive S:/docs`), undefined)
 +  assert.match(check(`scanner "recursive S:/docs"`), /Cross-drive scan/)
 +  assert.equal(check(`node -e "console.log('Unknown=S: exact', 'only read recursive')"`), undefined)
-+  assert.match(check(`${diagnostic}; Get-ChildItem -Recurse S:/docs`), /Cross-drive scan: .*S:\\docs/)
++  assert.equal(check(`${diagnostic}; Get-ChildItem -Recurse S:/docs`), undefined)
 +  assert.match(check(`Get-ChildItem -Recurse 'S:'`), /^Whole-drive scan:/)
 +  assert.match(check(`scanner recursive S:/docs`), /Cross-drive scan/)
 +  assert.equal(check(`scanner recursive D:/docs 'Unknown=S: exact'`), undefined)
@@ -5716,6 +5774,53 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +  assert.deepEqual(policy.readFacts({ metadata: externalMetadata([internal, target], metadata) }).paths, [target.absolute])
 +})
 +
++test("patch source checks distinguish deletes, updates and moves without treating parent patterns as targets", async () => {
++  const { Context } = await import(process.env.PERSONALIZE_EFFECT ?? "effect")
++  const deps = {
++    effect: { Effect }, "node:path": path, "node:crypto": {}, "@opencode/ai/effect": {},
++    "@opencode/schema/personalize/permission-policy": policy,
++    "../environment/index.js": { Environment: {} }, "./paired-patch.js": {},
++    "./permission-hook": { PatchApproval: Context.Service("fixture/PatchApproval") },
++    "../file-access.js": { FileAccess: { key: target => target.absolute } },
++    "../permission.js": { Permission: { invocation: context => context } },
++  }
++  const src = path.join(root, "packages/core/src/personalize")
++  const { makePatchPermissions } = load(path.join(src, "patch-permission.ts"), {
++    ...deps, "./filesystem-permission.js": load(path.join(src, "filesystem-permission.ts"), deps),
++  })
++  const folder = "D:/game/箱庭/mod/leader-verify"
++  const file = `${folder}/old.gd`
++  const dest = `${folder}/new.gd`
++  for (const [type, movePath, operation] of [
++    ["delete", undefined, "delete"], ["update", undefined, "update"],
++    ["update", file, "update"], ["update", dest, "delete"],
++  ]) {
++    const events = []
++    const ledger = makePatchPermissions({
++      updates: new Map(), context: { sessionID: "ses_patch" },
++      access: {
++        resolve: ({ path }) => Effect.succeed({ absolute: path, resource: path, environment: {},
++          externalDirectory: { directory: folder } }),
++        authorizeExternal: (_, __, metadata) => Effect.sync(() =>
++          events.push({ action: "external_directory", resources: [`${folder}/*`], metadata })),
++      },
++      permission: { assert: input => Effect.sync(() => events.push(input)) },
++    })
++    await Effect.runPromise(ledger.prepare({ type, path: file, movePath }))
++    await Effect.runPromise(ledger.assert((permission, target) =>
++      permission.assert({ action: "edit", resources: [target.resource] })))
++    assert.deepEqual(events.map(item => item.action), ["external_directory", "edit"])
++    for (const item of events) {
++      assert.deepEqual(policy.readFacts(item).paths, [file])
++      assert.deepEqual(policy.readFacts(item).operations, [operation])
++      assert.equal(item.metadata.patchMoveTo, movePath === dest ? dest : undefined)
++      const lines = policy.fileMutation(item).lines
++      assert.equal(lines[0], `${movePath === dest ? "Move" : operation === "delete" ? "Delete" : "Update"} file: ${file}`)
++      if (movePath === dest) assert.equal(lines[1], `To: ${dest}`)
++    }
++  }
++})
++
 +test("write authorization respects caller-owned external access and rechecks changed CRUD kinds", async () => {
 +  const { makeFileWritePermissions } = load(
 +    path.join(root, "packages/core/src/personalize/filesystem-permission.ts"), {
@@ -5796,7 +5901,7 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +  }, { platform: "win32", env: { SystemRoot: "C:\\Windows" } })
 +}
 +
-+test("the shell adapter batches exact recursive roots, checks outside access and keeps one separate scan gate", async () => {
++test("the shell adapter checks every recursive folder and only flags the protected tree", async () => {
 +  const { authorizeShellRequests } = shellAdapter()
 +  const target = { absolute: "D:\\work", environment: { local: true, path: path.win32 } }
 +  for (const command of [
@@ -5823,12 +5928,14 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +      assert.equal(driveScanWarning(target.absolute, item, policy.readFacts(item)), undefined)
 +    }
 +    assert.deepEqual(policy.displayedDirectories(events[1]), paths.map((path, i) => `${i + 1}: ${path}`))
-+    assert.match(driveScanWarning(target.absolute, events[2]), /Cross-drive scan/)
-+    assert.match(driveScanWarning(target.absolute, JSON.parse(JSON.stringify(events[1])), policy.readFacts(events[1])), /Cross-drive scan/)
++    const warning = driveScanWarning(target.absolute, events[2])
++    assert.match(warning, /^Protected folder scan: .* -> C:\\Program Files /)
++    assert.doesNotMatch(warning, /C:\\docs/)
++    assert.match(driveScanWarning(target.absolute, JSON.parse(JSON.stringify(events[1])), policy.readFacts(events[1])), /^Protected folder scan:/)
 +  }
 +})
 +
-+test("PowerShell path variables use the final invocation for both CRUD and the warning, never arbitrary environment data", async () => {
++test("PowerShell path variables use the final invocation for recursive CRUD, never arbitrary environment data", async () => {
 +  const { authorizeShellRequests } = shellAdapter()
 +  const target = { absolute: "D:\\work", environment: { local: true, path: path.win32 } }
 +  const env = { AppData: "C:\\Users\\Test User\\Roaming", API_TOKEN: "C:\\hidden\\secret" }
@@ -5849,10 +5956,7 @@ index 0000000000000000000000000000000000000000..e630c770a089b053ab7fb83cce65b8a7
 +    assert.deepEqual(seen.map(request => request.action), ["read", "shell"], command)
 +    assert.deepEqual(policy.readFacts(seen[0]).directories, expected, command)
 +    assert.equal(seen[0].metadata.filesystemReadScope, "recursive")
-+    const warning = driveScanWarning(target.absolute, seen[1])
-+    assert.match(warning, /^Cross-drive scan:/)
-+    for (const file of expected) assert.ok(warning.includes(file), warning)
-+    assert.doesNotMatch(warning, /unresolved|Y:|not-a-path/)
++    assert.equal(driveScanWarning(target.absolute, seen[1]), undefined, command)
 +    assert.doesNotMatch(JSON.stringify(seen), /API_TOKEN|hidden|secret/)
 +  }
 +  for (const [command, environment] of [
@@ -7011,10 +7115,10 @@ index 0000000000000000000000000000000000000000..178a5c8e12ff5cb401dc427e411e7553
 +})
 diff --git a/packages/core/src/personalize/filesystem-permission.ts b/packages/core/src/personalize/filesystem-permission.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7019ed42fc810c0031ba4aa326fbd15375191a8f
+index 0000000000000000000000000000000000000000..46d1a0a4c0f1c1682ec2af18ab7304111efc3d23
 --- /dev/null
 +++ b/packages/core/src/personalize/filesystem-permission.ts
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,167 @@
 +import path from "node:path"
 +import { Effect } from "effect"
 +import type { FileWrite } from "../file-write.js"
@@ -7129,12 +7233,13 @@ index 0000000000000000000000000000000000000000..7019ed42fc810c0031ba4aa326fbd153
 +  context: FileAccess.Invocation,
 +  operation: Operation,
 +  preview?: Parameters<FileWrite.Interface["authorize"]>[2],
++  move?: { patchMoveTo: string },
 +) {
 +  return stock({
 +    ...permission,
 +    assert: (input, options) => permission.assert({
 +      ...input,
-+      metadata: filesystemMetadata([target], [operation], undefined, structuredClone(input.metadata)),
++      metadata: filesystemMetadata([target], [operation], undefined, { ...structuredClone(input.metadata), ...move }),
 +    }, options),
 +  }, target, context, preview)
 +}
@@ -7183,10 +7288,10 @@ index 0000000000000000000000000000000000000000..7019ed42fc810c0031ba4aa326fbd153
 +}
 diff --git a/packages/core/src/personalize/patch-permission.ts b/packages/core/src/personalize/patch-permission.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..8fb15cebb33da7fd1a45f14c8b993cba48ab4fe1
+index 0000000000000000000000000000000000000000..72a203cd3abf75cf33cbe224d1a0da60dc6af590
 --- /dev/null
 +++ b/packages/core/src/personalize/patch-permission.ts
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,103 @@
 +import { ToolFailure } from "@opencode/ai/effect"
 +import { PatchApproval } from "./permission-hook"
 +import { Effect } from "effect"
@@ -7207,7 +7312,7 @@ index 0000000000000000000000000000000000000000..8fb15cebb33da7fd1a45f14c8b993cba
 +  context: FileAccess.Invocation
 +  updates: ReadonlyMap<string, { target: FileAccess.Target; content: string | null }>
 +}) {
-+  const needs: { target: FileAccess.Target; operation: Operation }[] = []
++  const needs: { target: FileAccess.Target; operation: Operation; patchMoveTo?: string }[] = []
 +  const recheck: Parameters<Permission.Interface["assertNotDenied"]>[] = []
 +  // No timer around writes. Only authorization before the first mutation may expire.
 +  const approval = <A, E, R>(target: FileAccess.Target, operation: Operation, wait: Effect.Effect<A, E, R>) =>
@@ -7223,16 +7328,20 @@ index 0000000000000000000000000000000000000000..8fb15cebb33da7fd1a45f14c8b993cba
 +        })))),
 +      }))
 +    })
-+  const authorizeTarget = Effect.fnUntraced(function* (target: FileAccess.Target, operation?: Operation) {
++  const authorizeTarget = Effect.fnUntraced(function* (target: FileAccess.Target, operation?: Operation, moveTo?: FileAccess.Target) {
 +    const key = FileAccess.key(target)
 +    // A known update/delete must not wake a cold target before external approval.
 +    const actual = operation ?? ((deps.updates.has(key) ? deps.updates.get(key)!.content !== null
 +      : yield* mutationStat(deps.access, target, deps.context)) ? "update" : "create")
-+    needs.push({ target, operation: actual })
++    // A move removes the source. Keep that permission check, but identify
++    // the destination in both the outside-access and file prompts.
++    const move = moveTo ? { patchMoveTo: moveTo.machine ? `${moveTo.machine}:${moveTo.absolute}` : moveTo.absolute } : {}
++    needs.push({ target, operation: actual, ...move })
 +    if (target.externalDirectory) {
 +      yield* approval(target, actual, deps.access.authorizeExternal([target], deps.context, filesystemMetadata([target], [actual], undefined, {
 +        filepath: target.absolute,
 +        parentDir: target.externalDirectory.directory,
++        ...move,
 +      })))
 +    }
 +    return target
@@ -7269,8 +7378,8 @@ index 0000000000000000000000000000000000000000..8fb15cebb33da7fd1a45f14c8b993cba
 +        return { target: op === "create" ? exclusiveCreateTarget(target) : target, resolveTarget: () => Effect.succeed(target) }
 +      }
 +    }
-+    yield* authorizeTarget(target, hunk.type === "delete" ? "delete"
-+      : hunk.type === "update" ? (moves ? "delete" : "update") : undefined)
++    if (moves) yield* authorizeTarget(target, "delete", move)
++    else yield* authorizeTarget(target, hunk.type === "delete" ? "delete" : hunk.type === "update" ? "update" : undefined)
 +    // Stock still resolves a syntactically present move. A move back to the
 +    // same normalized path is an update, not a delete/create pair.
 +    const resolveTarget = (_value: string) => moves ? authorizeTarget(move) : Effect.succeed(target)
@@ -7279,8 +7388,9 @@ index 0000000000000000000000000000000000000000..8fb15cebb33da7fd1a45f14c8b993cba
 +  const assert = Effect.fnUntraced(function* (
 +    stock: typeof FileWrite.authorize, preview: Parameters<FileWrite.Interface["authorize"]>[2],
 +  ) {
-+    for (const { target, operation } of needs)
-+      yield* approval(target, operation, authorizeMutation(stock, deps.permission, target, deps.context, operation, preview))
++    for (const { target, operation, patchMoveTo } of needs)
++      yield* approval(target, operation, authorizeMutation(stock, deps.permission, target, deps.context, operation, preview,
++        patchMoveTo ? { patchMoveTo } : undefined))
 +    for (const check of recheck) yield* deps.permission.assertNotDenied(...check)
 +  })
 +  return { prepare, assert }
@@ -7401,10 +7511,10 @@ index 0000000000000000000000000000000000000000..5c881150f969edeba72806edaf08f075
 +}
 diff --git a/packages/core/src/personalize/permission-policy.ts b/packages/core/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..dccef9d3268be479cabb43ca1cbefc5c008fcda1
+index 0000000000000000000000000000000000000000..bf181e8c8154b521e79dced56061ac14cb13fad4
 --- /dev/null
 +++ b/packages/core/src/personalize/permission-policy.ts
-@@ -0,0 +1,789 @@
+@@ -0,0 +1,790 @@
 +import { createHash } from "node:crypto"
 +import path from "node:path"
 +import { eq } from "drizzle-orm"
@@ -7782,10 +7892,11 @@ index 0000000000000000000000000000000000000000..dccef9d3268be479cabb43ca1cbefc5c
 +      const event = yield* deps.evaluateEvent(input, approved ? "allow" : "ask", sourceIsRow)
 +      // A saved project/CRUD grant or a hook cannot skip the first warning.
 +      const effect: EffectValue = approved || event.effect === "deny" ? event.effect : "ask"
++      const protectedFolder = input.metadata?.driveScanKind === "protected"
 +      return { effect, policy: base, required: mandatory,
 +        message: event.message ?? (key && effect === "ask" ? commandTrusted
-+          ? "Command already approved. Drive scan approval required."
-+          : "Command and drive scan approval required. Unknown effects may bypass filesystem denies." : undefined) }
++          ? `Command already approved. ${protectedFolder ? "Protected folder" : "Drive scan"} approval required.`
++          : `Command and ${protectedFolder ? "protected folder" : "drive scan"} approval required. Unknown effects may bypass filesystem denies.` : undefined) }
 +    })
 +    if (unknownShell(input) && !key) return {
 +      effect: "deny", policy: base, message: "Unknown shell effects lack an exact command, working directory, or shell.",
@@ -8986,7 +9097,7 @@ index 0000000000000000000000000000000000000000..d46b2b02dd42614d7a7c6a920c332fc1
 +})
 diff --git a/packages/core/test/permission/personalize.integration.test.ts b/packages/core/test/permission/personalize.integration.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..92854f4ca2c41b22bf51b592dffa5c1305988d3a
+index 0000000000000000000000000000000000000000..67e74944c5cd9df1e198488690de2ed946952a0c
 --- /dev/null
 +++ b/packages/core/test/permission/personalize.integration.test.ts
 @@ -0,0 +1,1730 @@
@@ -9677,7 +9788,7 @@ index 0000000000000000000000000000000000000000..92854f4ca2c41b22bf51b592dffa5c13
 +)
 +
 +if (process.platform === "linux" && existsSync("/proc/self/mountinfo")) {
-+  it.effect("Linux mount scans require a fresh decision even with a saved executable grant", () =>
++  it.effect("Linux protected filesystem scans require separate consent even with a saved executable grant", () =>
 +    Effect.gen(function* () {
 +      yield* setup()
 +      // Permission requests only. No command is executed and no target is opened.
@@ -9694,8 +9805,8 @@ index 0000000000000000000000000000000000000000..92854f4ca2c41b22bf51b592dffa5c13
 +      expect(yield* first.service.allows(assertion(scan))).toBe(false)
 +      const blocked = yield* waitForRequest(scan)
 +      expect(blocked.request.metadata?.required).not.toBe(true)
-+      expect(blocked.request.metadata?.driveScanKind).toBe("cross")
-+      expect(blocked.request.message).toContain("Cross-drive scan: /project -> /proc")
++      expect(blocked.request.metadata?.driveScanKind).toBe("protected")
++      expect(blocked.request.message).toContain("Protected folder scan: /project -> /proc")
 +      expect(blocked.request.save).toBeUndefined()
 +      yield* blocked.service.reply({ requestID: blocked.request.id, reply: "once" })
 +      yield* Fiber.join(blocked.fiber)
@@ -11501,10 +11612,10 @@ index 0000000000000000000000000000000000000000..97e7db04e7e364f328d3578d69663066
 +}
 diff --git a/packages/schema/src/personalize/permission-policy.ts b/packages/schema/src/personalize/permission-policy.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f2d3e84eafb5175bcba6897a586b72ee023df0e
+index 0000000000000000000000000000000000000000..f0160bd3810513afb67edc3ebd70700d72bb9bb4
 --- /dev/null
 +++ b/packages/schema/src/personalize/permission-policy.ts
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,452 @@
 +import { parsePermissionShorthand, type FilesystemDecision } from "../permission-shorthand.js"
 +import { executableInvocations, singleExecutableScope } from "./single-executable.js"
 +import { zipEntryRead } from "./zip-entry-read.js"
@@ -11740,7 +11851,8 @@ index 0000000000000000000000000000000000000000..3f2d3e84eafb5175bcba6897a586b72e
 +export const onceChoices = ["once", "reject"] as const
 +export const sessionScan = (request: RequestLike) =>
 +  typeof request.metadata?.driveScanWarning === "string" &&
-+  (request.metadata.driveScanKind === "cross" || request.metadata.driveScanKind === "possible")
++  (request.metadata.driveScanKind === "cross" || request.metadata.driveScanKind === "protected" ||
++    request.metadata.driveScanKind === "possible")
 +// Old servers only sent a warning and required. Never infer eligibility from prose.
 +export const oneTime = (request: RequestLike) =>
 +  !!request.metadata?.required || request.metadata?.driveScanKind === "whole" ||
@@ -11750,7 +11862,7 @@ index 0000000000000000000000000000000000000000..3f2d3e84eafb5175bcba6897a586b72e
 +function folderScan(request: RequestLike) {
 +  const m = request.metadata
 +  return sessionScan(request) && !oneTime(request) && unknownShell(request) &&
-+    m?.driveScanKind === "cross" && typeof m.driveScanFolders === "string" &&
++    (m?.driveScanKind === "cross" || m?.driveScanKind === "protected") && typeof m.driveScanFolders === "string" &&
 +    /^[a-f0-9]{64}$/.test(m.driveScanFolders) && typeof m.driveScanBoundary === "string"
 +}
 +
@@ -11851,11 +11963,33 @@ index 0000000000000000000000000000000000000000..3f2d3e84eafb5175bcba6897a586b72e
 +    request.resources.map((resource) => resource.replace(/\/\*$/, ""))
 +}
 +
++function displayPath(value: string) {
++  return value.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
++    c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
++}
++
++// The parent glob describes the permission boundary, never the mutation.
++// Use the actual file from the same facts the service authorizes.
++export function fileMutation(request: RequestLike) {
++  const outside = request.action === "external_directory"
++  if ((!outside && request.action !== "edit") || typeof request.metadata?.patchPair === "string") return
++  const facts = readFacts(request)
++  if (facts?.operations.length !== 1 || facts.paths.length !== 1) return
++  const op = facts.operations[0]!
++  const path = facts.paths[0]!
++  if (op === "read" || facts.directories?.includes(path)) return
++  const file = displayPath(facts.machine ? `${facts.machine}:${path}` : path)
++  const to = request.metadata?.patchMoveTo
++  const lines = op === "delete" && typeof to === "string" && to
++    ? [`Move file: ${file}`, `To: ${displayPath(to)}`, "Deletes the source file"]
++    : [`${op === "delete" ? "Delete" : op === "create" ? "Create" : "Update"} file: ${file}`]
++  return { lines, patterns: outside ? request.resources.map(pattern => `Permission pattern: ${displayPath(pattern)}`) : [] }
++}
++
 +export function displayedDirectories(request: RequestLike) {
 +  const directories = policyDirectories(request)
 +  return directories.map((directory, i) => (directories.length > 1 ? `${i + 1}: ` : "") +
-+    directory.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
-+      c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`))
++    displayPath(directory))
 +}
 +
 +/** Shell CRUD edits configure a displayed directory; they do NOT approve shell execution. */
@@ -12228,16 +12362,16 @@ index 0000000000000000000000000000000000000000..ef14c0df3bff4287bfa8a219fdf5520a
 +)
 diff --git a/packages/tui/src/personalize/mini-permission-controls.tsx b/packages/tui/src/personalize/mini-permission-controls.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..c1a9bc9e1ad1b8dfafbd23e3dc413027d5d4ab0f
+index 0000000000000000000000000000000000000000..9550bb3562377ffd8f4b5573c18e3e90fd3d9ebd
 --- /dev/null
 +++ b/packages/tui/src/personalize/mini-permission-controls.tsx
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,241 @@
 +/** @jsxImportSource @opentui/solid */
 +import { TextAttributes, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 +import { useKeyboard } from "@opentui/solid"
 +import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 +import { createPermissionController } from "@opencode/schema/personalize/permission-controller"
-+import { onceChoices, oneTime, displayedDirectories as policyDirectories, policyEditor, readFacts, sessionScan, shellNotice, unknownShell } from "@opencode/schema/personalize/permission-policy"
++import { fileMutation, onceChoices, oneTime, displayedDirectories as policyDirectories, policyEditor, readFacts, sessionScan, shellNotice, unknownShell } from "@opencode/schema/personalize/permission-policy"
 +import { createPolicyInput } from "./policy-input"
 +import { CommandPreview } from "./command-preview"
 +import { createPermissionBodyState, permissionCancel, permissionEscape, permissionHover, permissionLabel,
@@ -12278,6 +12412,7 @@ index 0000000000000000000000000000000000000000..c1a9bc9e1ad1b8dfafbd23e3dc413027
 +  onCleanup(() => controller.dispose())
 +  const stage = createMemo(() => state().stage)
 +  const unknown = () => unknownShell(props.request)
++  const mutation = createMemo(() => fileMutation(props.request))
 +  const editor = createMemo(() => policyEditor(props.request))
 +  const busy = () => state().submitting
 +  const opts = createMemo<PermissionOption[]>(() => required() ? [...onceChoices] : permissionOptions(stage(), props.request))
@@ -12367,7 +12502,7 @@ index 0000000000000000000000000000000000000000..c1a9bc9e1ad1b8dfafbd23e3dc413027
 +        paddingTop={compact() ? 0 : 1} paddingBottom={compact() ? 0 : 1} gap={compact() ? 0 : 1} flexShrink={0}>
 +        <text height={1} fg={props.theme.text} wrapMode="none" truncate>
 +          <span style={{ fg: props.theme.permission }}>{props.mono ? "! " : "△ "}</span>
-+          {title()}{readFacts(props.request)?.operations.length ? ` · ${readFacts(props.request)!.operations.join("/")}` : ""}
++          {title()}{!mutation() && readFacts(props.request)?.operations.length ? ` · ${readFacts(props.request)!.operations.join("/")}` : ""}
 +        </text>
 +        <Show when={!compact() && editing()}>
 +          <text fg={props.theme.muted}>{stage() === "policy" ? editor().hint : "Tell OpenCode what to do differently"}</text>
@@ -12385,7 +12520,9 @@ index 0000000000000000000000000000000000000000..c1a9bc9e1ad1b8dfafbd23e3dc413027
 +          <text fg={props.theme.permission}>{shellNotice(props.request, required())}</text>
 +        </Show>
 +        <Show when={stage() === "policy" || stage() === "permission"}>
-+          <For each={policyDirectories(props.request)}>{(directory) => <text fg={props.theme.text}>{directory}</text>}</For>
++          <For each={mutation()?.lines}>{line => <text fg={props.theme.text}>{line}</text>}</For>
++          <For each={policyDirectories(props.request)}>{(directory) =>
++            <text fg={props.theme.text}>{mutation() ? `Policy folder: ${directory}` : directory}</text>}</For>
 +        </Show>
 +      </box>
 +      <Show when={!editing()} fallback={
@@ -12423,7 +12560,11 @@ index 0000000000000000000000000000000000000000..c1a9bc9e1ad1b8dfafbd23e3dc413027
 +        </box>
 +      }>
 +        <Show when={stage() === "permission"} fallback={input.children}>
-+          <CommandPreview request={props.request} fg={props.theme.text} muted={props.theme.muted}>{input.children}</CommandPreview>
++          <Show when={mutation()?.patterns.length} fallback={
++            <CommandPreview request={props.request} fg={props.theme.text} muted={props.theme.muted}>{input.children}</CommandPreview>
++          }>
++            <For each={mutation()?.patterns}>{line => <text fg={props.theme.muted}>{line}</text>}</For>
++          </Show>
 +        </Show>
 +        <box width="100%" flexDirection={inline() ? "row" : "column"} justifyContent="space-between"
 +          gap={compact() ? 0 : 1} paddingLeft={compact() ? 0 : 2} paddingRight={compact() ? 0 : 3}
@@ -12547,15 +12688,15 @@ index 0000000000000000000000000000000000000000..e16db27247234141aecda8d7dc2ff56d
 +}
 diff --git a/packages/tui/src/personalize/permission-view.tsx b/packages/tui/src/personalize/permission-view.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..3b6e506f789c29bacd3de6af4e82d3eb8d569b80
+index 0000000000000000000000000000000000000000..052fd27f589bb3f28db436e5989470641a63113f
 --- /dev/null
 +++ b/packages/tui/src/personalize/permission-view.tsx
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,175 @@
 +import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 +import type { TextareaRenderable } from "@opentui/core"
 +import type { PermissionRequest } from "@opencode/client"
 +import { createPermissionController } from "@opencode/schema/personalize/permission-controller"
-+import { choiceLabel, choices, isCommandScope, oneTime, displayedDirectories as policyDirectories, policyEditor, readFacts, sessionScan, shellNotice, unknownShell } from "@opencode/schema/personalize/permission-policy"
++import { choiceLabel, choices, fileMutation, isCommandScope, oneTime, displayedDirectories as policyDirectories, policyEditor, readFacts, sessionScan, shellNotice, unknownShell } from "@opencode/schema/personalize/permission-policy"
 +import { createPolicyInput } from "./policy-input"
 +import { CommandPreview } from "./command-preview"
 +import { PairedPatchQuestion } from "./paired-patch-question"
@@ -12594,6 +12735,7 @@ index 0000000000000000000000000000000000000000..3b6e506f789c29bacd3de6af4e82d3eb
 +  const busy = () => state().status !== "idle"
 +  const required = () => state().required || oneTime(props.request)
 +  const unknown = () => unknownShell(props.request)
++  const mutation = createMemo(() => fileMutation(props.request))
 +  const source = createMemo(() => {
 +    const tool = props.request.source
 +    if (!tool) return { input: undefined, metadata: undefined }
@@ -12647,17 +12789,23 @@ index 0000000000000000000000000000000000000000..3b6e506f789c29bacd3de6af4e82d3eb
 +          <Show when={typeof props.request.metadata?.driveScanWarning === "string"}>
 +            <text fg={theme.text.feedback.warning.base}>{String(props.request.metadata?.driveScanWarning)}</text>
 +          </Show>
-+          <Show when={readFacts(props.request)?.operations.length}>
++          <For each={mutation()?.lines}>{line => <text fg={theme.text.base}>{line}</text>}</For>
++          <Show when={!mutation() && readFacts(props.request)?.operations.length}>
 +            <text fg={theme.text.muted}>{readFacts(props.request)!.operations.join("/")}</text>
 +          </Show>
 +          <Show when={state().error}><text fg={theme.text.feedback.error.base}>{state().error}</text></Show>
 +          <Show when={unknown()}>
 +            <text fg={theme.text.feedback.warning.base}>{shellNotice(props.request, required())}</text>
 +          </Show>
-+          <For each={policyDirectories(props.request)}>{(directory) => <text fg={theme.text.base}>{directory}</text>}</For>
++          <For each={policyDirectories(props.request)}>{(directory) =>
++            <text fg={theme.text.base}>{mutation() ? `Policy folder: ${directory}` : directory}</text>}</For>
 +        </box>}
 +        body={(option) => <Show when={option === "always"} fallback={
-+          <CommandPreview request={props.request} fg={theme.text.base} muted={theme.text.muted}>{input.body()}</CommandPreview>
++          <Show when={mutation()?.patterns.length} fallback={
++            <CommandPreview request={props.request} fg={theme.text.base} muted={theme.text.muted}>{input.body()}</CommandPreview>
++          }>
++            <For each={mutation()?.patterns}>{line => <text fg={theme.text.muted}>{line}</text>}</For>
++          </Show>
 +        }>
 +          <box paddingLeft={1} gap={1}>
 +            <For each={permissionAlwaysLines(props.request)}>
@@ -12789,10 +12937,10 @@ index 0000000000000000000000000000000000000000..41ef2c806a00b84bec9048603b654d6b
 +})
 diff --git a/packages/tui/test/personalize-permission-render.test.tsx b/packages/tui/test/personalize-permission-render.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..88b45dde058fc1ebb667090bfef6981f99e3183e
+index 0000000000000000000000000000000000000000..a5f543b7243ca46d07c07178de2e32e0789e0d87
 --- /dev/null
 +++ b/packages/tui/test/personalize-permission-render.test.tsx
-@@ -0,0 +1,666 @@
+@@ -0,0 +1,697 @@
 +/** @jsxImportSource @opentui/solid */
 +import { expect, test } from "bun:test"
 +import { testRender } from "@opentui/solid"
@@ -13037,6 +13185,37 @@ index 0000000000000000000000000000000000000000..88b45dde058fc1ebb667090bfef6981f
 +}
 +
 +for (const surface of ["full", "mini"] as const) {
++  test(`${surface}: external patch shows the actual file, not a delete of the folder pattern`, async () => {
++    await using state = await tmpdir()
++    const folder = "D:/game/箱庭/mod/leader-verify"
++    const file = `${folder}/old.gd`
++    const target = `${folder}/new.gd`
++    const external = (operation: "delete" | "update", moveTo?: string): PermissionRequest => {
++      const item = withFacts({ ...request(), action: "external_directory", resources: [`${folder}/*`],
++        metadata: { filepath: file, parentDir: folder, ...(moveTo ? { patchMoveTo: moveTo } : {}) } },
++        { operations: [operation], paths: [file], directories: [folder] })
++      return { ...item, metadata: JSON.parse(JSON.stringify(item.metadata)) }
++    }
++    const view = await mount(surface, state.path, [external("delete")])
++    try {
++      const frame = await view.frame()
++      expect(frame).toContain(`Delete file: ${file}`)
++      expect(frame).toContain(`Permission pattern: ${folder}/*`)
++      expect(frame).not.toContain("Move file:")
++      view.replace(external("delete", target))
++      const moved = await view.frame()
++      expect(moved).toContain(`Move file: ${file}`)
++      expect(moved).toContain(`To: ${target}`)
++      expect(moved).toContain("Deletes the source file")
++      view.replace(external("update"))
++      const updated = await view.frame()
++      expect(updated).toContain(`Update file: ${file}`)
++      expect(updated).not.toContain("Delete file:")
++      expect(updated).not.toContain("Move file:")
++      expect(view.sent).toHaveLength(0)
++    } finally { view.close() }
++  })
++
 +  test(`${surface}: external reads offer session choices, not project-wide Always`, async () => {
 +    await using state = await tmpdir()
 +    const path = "D:/Prog/own/mixed/publicgitrepo/ocode"
@@ -14425,10 +14604,10 @@ index 0000000000000000000000000000000000000000..a5cdd2a48ace9700c790b0fa0698b685
 +}
 diff --git a/packages/core/test/permission/service.node-suite.mjs b/packages/core/test/permission/service.node-suite.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd753259e3adc4
+index 0000000000000000000000000000000000000000..bc8a2defd621d23a399dac6fdf9b6caefe5062af
 --- /dev/null
 +++ b/packages/core/test/permission/service.node-suite.mjs
-@@ -0,0 +1,1195 @@
+@@ -0,0 +1,1251 @@
 +// Executed by service.node.test.mjs in Node, including during Bun discovery.
 +import { test } from "node:test"
 +import assert from "node:assert/strict"
@@ -14780,7 +14959,7 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +  }), isolated)
 +})
 +
-+test("cross-drive and whole-drive searches require a fresh decision despite a stored recursive grant", async () => {
++test("glob, grep and recursive reads use the folder grant across drives; protected trees and roots still ask", async () => {
 +  const isolated = fixture(SessionTable, EventSequenceTable)
 +  const id = "ses_drive_scan"
 +  isolated.add(id)
@@ -14795,13 +14974,30 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +    yield* Fiber.join(boundary.fiber)
 +    assert.equal(yield* service.allows(input(id, "read", ["X:/docs/note.ts"])), true)
 +    const copy = search("X:/docs", "grep")
-+    assert.equal(yield* service.allows(copy), false)
-+    for (const request of [copy, search("X:/docs"), { ...input(id, "read", ["X:/docs"]), access: "listing" }]) {
++    assert.equal(yield* service.allows({ ...input(id, "read", ["X:/docs"]), access: "listing" }), true)
++    for (const request of [copy, search("X:/docs"), search("X:/docs/other", "grep"),
++      { ...copy, resources: ["*.json"] }, search("X:/docs", "read")]) {
++      assert.equal(yield* service.allows(request), true)
++      assert.equal((yield* service.ask(request)).effect, "allow")
++    }
++    assert.deepEqual(yield* service.list(), [])
++    const narrow = yield* pending(service, { ...input(id, "read", ["Y:/docs"]), directories: ["Y:/docs"], access: "listing" })
++    yield* service.reply({ requestID: narrow.request.id, reply: { scope: "session", policy: "R=S" } })
++    yield* Fiber.join(narrow.fiber)
++    assert.equal(yield* service.allows(input(id, "read", ["Y:/docs/file"])), true)
++    const missing = yield* pending(service, search("Y:/docs"))
++    assert.equal(missing.request.metadata.driveScanWarning, undefined)
++    assert.notEqual(missing.request.metadata.required, true)
++    yield* service.reply({ requestID: missing.request.id, reply: { scope: "session", policy: "R=S*" } })
++    yield* Fiber.join(missing.fiber)
++    assert.equal(yield* service.allows(search("Y:/docs")), true)
++    assert.equal(yield* service.allows(search("Y:/docs-old")), false)
++    for (const request of [search("X:/Program Files", "grep"), search("X:/Program Files")]) {
 +      const item = yield* pending(service, request)
-+      const action = request.action === "read" ? "directory listing" : `${request.action}, recursive`
-+      assert.equal(item.request.metadata.driveScanWarning, `Cross-drive scan: D:\\work -> X:\\docs (${action})`)
++      const action = `${request.action}, recursive`
++      assert.equal(item.request.metadata.driveScanWarning, `Protected folder scan: D:\\work -> X:\\Program Files (${action})`)
 +      assert.ok(item.request.message.includes(item.request.metadata.driveScanWarning))
-+      assert.equal(item.request.metadata.driveScanKind, "cross")
++      assert.equal(item.request.metadata.driveScanKind, "protected")
 +      assert.notEqual(item.request.metadata.required, true)
 +      assert.equal(item.request.save, undefined)
 +      for (const reply of ["always", "session_read", { scope: "session", policy: "R=S*" }]) {
@@ -14817,9 +15013,8 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +      assert.equal(yield* service.allows(request), true)
 +      assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny")
 +    }
-+    assert.equal(yield* service.allows(search("X:/docs/other", "grep")), false)
-+    assert.equal(yield* service.allows(search("Y:/docs")), false)
-+    assert.equal(yield* service.allows({ ...copy, resources: ["*.json"] }), false)
++    assert.equal(yield* service.allows(search("X:/Program Files/other", "grep")), false)
++    assert.equal(yield* service.allows({ ...search("X:/Program Files"), resources: ["*.json"] }), false)
 +    const root = yield* pending(service, search("D:/"))
 +    assert.match(root.request.message, /Whole-drive scan.*D:/)
 +    assert.equal(root.request.metadata.required, true)
@@ -14829,6 +15024,12 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +    assert.ok(Exit.isFailure(yield* Effect.exit(Fiber.join(root.fiber))))
 +    isolated.policies.push({ action: "tool.use", resource: "grep:*", effect: "deny" })
 +    assert.equal((yield* service.ask(copy)).effect, "deny")
++    isolated.policies.length = 0
++    const deny = yield* pending(service, { ...input(id, "update", ["X:/docs/private"]), directories: ["X:/docs/private"] })
++    yield* service.reply({ requestID: deny.request.id, reply: { scope: "session", policy: "R=D* U=D*" } })
++    assert.ok(Exit.isFailure(yield* Effect.exit(Fiber.join(deny.fiber))))
++    assert.equal((yield* service.ask(copy)).effect, "deny")
++    assert.equal(yield* service.allows(search("X:/docs/other")), true)
 +  }), isolated)
 +})
 +
@@ -14851,7 +15052,7 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +    yield* Fiber.join(local.fiber)
 +    assert.equal(yield* service.allows(shell(filter)), true)
 +    assert.equal(yield* service.allows(shell(filter.replace("permission$", "access$"))), false)
-+    for (const [target, kind] of [["X:/docs", "cross"], ["$path", "possible"], ["'/'", "whole"]]) {
++    for (const [target, kind] of [["X:/docs", undefined], ["X:/Windows", "protected"], ["$path", "possible"], ["'/'", "whole"]]) {
 +      const item = yield* pending(service, shell(`${filter}; gci -Recurse ${target}`))
 +      assert.equal(item.request.metadata.driveScanKind, kind)
 +      assert.equal(item.request.metadata.required === true, kind === "whole")
@@ -14876,19 +15077,27 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +    yield* service.reply({ requestID: local.request.id, reply: { scope: "session", policy: "Unknown=SEA" } })
 +    yield* Fiber.join(local.fiber)
 +    assert.equal(yield* service.allows(shell("rg needle d:/work/src")), true)
++    assert.equal((yield* service.ask(shell("rg needle X:/docs"))).effect, "allow")
++    assert.equal(yield* service.allows(input(id, "read", ["X:/docs/file"])), false)
++    for (const request of [shell("rg --files .", "x:/data"), shell("cd X:\\data; gci -Recurse")]) {
++      const command = yield* pending(service, request)
++      assert.equal(command.request.metadata.driveScanWarning, undefined)
++      yield* service.reply({ requestID: command.request.id, reply: "once" })
++      yield* Fiber.join(command.fiber)
++    }
 +    for (const request of [
-+      shell("rg needle X:/docs"), shell("rg --files .", "x:/data"), shell("rg needle D:/"),
++      shell("rg needle X:/Windows"), shell("rg needle D:/"),
 +      shell("Get-ChildItem -LiteralPath 'X:\\' -Recurse"), shell("dir /s X:\\"), shell("tree X:"),
-+      shell("cd X:\\data; gci -Recurse"), shell("wsl find /mnt/x/docs -type f"),
++      shell("wsl find /mnt/x/docs -type f"),
 +      shell("python -c \"import os; print(list(os.walk('X:/docs')))\""),
 +    ]) {
 +      const item = yield* pending(service, request)
 +      const whole = /^(?:rg needle D:\/|Get-ChildItem|dir |tree )/.test(request.resources[0])
 +      assert.equal(item.request.metadata.required === true, whole, request.resources[0])
-+      assert.equal(item.request.metadata.driveScanKind, whole ? "whole" : "cross")
++      assert.equal(item.request.metadata.driveScanKind, whole ? "whole" : request.resources[0].includes("X:/Windows") ? "protected" : "cross")
 +      assert.match(item.request.metadata.driveScanWarning, /scan.*D:.*[XD]:/)
-+      if (request.resources[0] === "rg needle X:/docs")
-+        assert.match(item.request.message, /Command already approved\. Drive scan approval required\./)
++      if (request.resources[0] === "rg needle X:/Windows")
++        assert.match(item.request.message, /Command already approved\. Protected folder approval required\./)
 +      if (request.resources[0].startsWith("python -c")) {
 +        assert.equal(item.request.metadata.driveScanFolders, undefined)
 +        const invalid = yield* service.reply({ requestID: item.request.id,
@@ -14904,7 +15113,7 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +      yield* Fiber.join(item.fiber)
 +      assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny")
 +    }
-+    const again = yield* pending(service, shell("rg needle X:/docs"))
++    const again = yield* pending(service, shell("rg needle X:/Windows"))
 +    yield* service.reply({ requestID: again.request.id, reply: "reject" })
 +    assert.ok(Exit.isFailure(yield* Effect.exit(Fiber.join(again.fiber))))
 +    assert.equal(yield* service.allows(shell("rg needle src")), true)
@@ -14927,16 +15136,16 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +    yield* service.reply({ requestID: local.request.id, reply: { scope: "session", policy: "Unknown=All" } })
 +    yield* Fiber.join(local.fiber)
 +    for (const [command, kind, policy] of [
-+      ["rg needle X:/docs", "cross", "Scan=SEA"],
++      ["rg needle X:/Windows", "protected", "Scan=SEA"],
 +      ["Get-ChildItem -Recurse $path", "possible", "Scan=S"],
 +      ["Get-PSDrive | ForEach-Object { gci $_.Root -Recurse }", "possible", "Scan=SEA"],
-+      ["gci X:/data -Recurse; Move-Item a b", "cross", "Scan=S"],
++      ["gci X:/ProgramData -Recurse; Move-Item a b", "protected", "Scan=S"],
 +    ]) {
 +      const request = shell(command)
 +      const item = yield* pending(service, request)
 +      assert.equal(item.request.metadata.driveScanKind, kind, command)
 +      assert.notEqual(item.request.metadata.required, true)
-+      assert.match(item.request.message, kind === "possible" ? /Possible cross-drive.*unresolved drive/ : /Cross-drive/)
++      assert.match(item.request.message, kind === "possible" ? /Possible cross-drive.*unresolved drive/ : /Protected folder/)
 +      assert.equal(item.request.save, undefined)
 +      for (const reply of ["always", "session_crud", ...["Unknown=All", "Unknown=SEA", "Whole=SEA",
 +        ...(command.startsWith("rg ") ? [] : ["Command+Scan=SEA", "SEA"])].map(policy => ({ scope: "session", policy }))])
@@ -14949,8 +15158,8 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +      assert.equal(yield* service.allows({ ...request, metadata: { ...request.metadata, unknownCwd: "D:/other" } }), false)
 +      assert.equal((yield* service.ask(request).pipe(Effect.provideService(Permission.Unattended, []))).effect, "deny")
 +    }
-+    for (const command of ["rg needle X:/other", "rg needle Y:/docs", "Get-ChildItem -Recurse $other",
-+      "gci X:/data -Recurse; Move-Item a c", "rg needle X:/docs; Remove-Item a"])
++    for (const command of ["rg needle X:/Windows/other", "rg needle Y:/Windows", "Get-ChildItem -Recurse $other",
++      "gci X:/ProgramData -Recurse; Move-Item a c", "rg needle X:/Windows; Remove-Item a"])
 +      assert.equal(yield* service.allows(shell(command)), false, command)
 +    for (const command of ["rg needle D:/ X:/docs", "rg needle X:/docs D:/", "gci X:/docs -Recurse; Get-Content $env:OPENCODE_CONFIG"]) {
 +      const item = yield* pending(service, shell(command))
@@ -14960,7 +15169,7 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +      yield* service.reply({ requestID: item.request.id, reply: "once" })
 +      yield* Fiber.join(item.fiber)
 +    }
-+    const later = shell("rg needle X:/docs")
++    const later = shell("rg needle X:/Windows")
 +    isolated.policies.push({ action: "experimental.tool.auto", resource: "shell:*", effect: "deny" })
 +    const managed = yield* pending(service, later)
 +    assert.equal(managed.request.metadata.required, true)
@@ -14977,7 +15186,7 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +  }), isolated)
 +})
 +
-+test("PowerShell folder scans: files, folder pipelines and volume roots keep distinct permissions", async () => {
++test("PowerShell recursion reuses command and recursive read grants, not a scan grant", async () => {
 +  const isolated = fixture(SessionTable, EventSequenceTable)
 +  const id = "ses_folder_pipeline"
 +  isolated.add(id)
@@ -14994,31 +15203,56 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +    assert.equal(file.request.metadata.driveScanWarning, undefined)
 +    yield* service.reply({ requestID: file.request.id, reply: "once" })
 +    yield* Fiber.join(file.fiber)
-+    const listing = yield* pending(service, shell("Get-ChildItem -LiteralPath 'X:\\extbins\\opencode\\shell\\'"))
-+    assert.equal(listing.request.metadata.driveScanWarning, "Cross-drive scan: D:\\work -> X:\\extbins\\opencode\\shell (Get-ChildItem)")
-+    yield* service.reply({ requestID: listing.request.id, reply: { scope: "session", policy: "SEA" } })
++    const path = String.raw`X:\extbins\opencode\shell\a0c0a1eb367e4f515c063489b24f4800bbb59b5b`
++    const command = shell(`Get-ChildItem -LiteralPath '${path}'`)
++    const listing = yield* pending(service, command)
++    assert.equal(listing.request.metadata.driveScanWarning, undefined)
++    assert.equal(listing.request.metadata.driveScanKind, undefined)
++    yield* service.reply({ requestID: listing.request.id, reply: { scope: "session", policy: "Unknown=SEA" } })
 +    yield* Fiber.join(listing.fiber)
++    assert.equal(yield* service.allows(command), true)
++    assert.equal((yield* service.ask(command)).effect, "allow", "no second scan prompt after command consent")
 +    assert.equal(yield* service.allows(shell("Get-ChildItem -Force X:/extbins/opencode/shell")), true)
-+    assert.equal(yield* service.allows(shell("Get-ChildItem -Force X:/extbins/opencode")), false)
-+    assert.equal(yield* service.allows(shell("Get-ChildItem -Recurse X:/extbins/opencode/shell")), false)
-+    const scan = yield* pending(service, pipeline(folder))
-+    assert.equal(scan.request.metadata.driveScanKind, "cross")
-+    assert.equal(scan.request.metadata.driveScanWarning, "Cross-drive scan: D:\\work -> X:\\extbins\\opencode\\shell (Get-ChildItem, recursive)")
++    assert.equal(yield* service.allows({ ...input(id, "read", [path]), access: "listing" }), false)
++    assert.equal(yield* service.allows(shell("Get-ChildItem -Force X:/")), false)
++    const recursive = shell(`Get-ChildItem -LiteralPath '${path}' -Recurse`)
++    assert.equal(yield* service.allows(recursive), true)
++    const data = { ...input(id, "read", [folder]), directories: [folder], metadata: { filesystemReadScope: "recursive" } }
++    const grant = yield* pending(service, data)
++    assert.equal(grant.request.metadata.driveScanWarning, undefined)
++    yield* service.reply({ requestID: grant.request.id, reply: { scope: "session", policy: "R=S*" } })
++    yield* Fiber.join(grant.fiber)
++    assert.equal((yield* service.ask({ ...data, resources: [path], paths: [path], directories: [path] })).effect, "allow")
++    assert.equal((yield* service.ask(recursive)).effect, "allow")
++    const first = yield* pending(service, pipeline(folder))
++    assert.equal(first.request.metadata.driveScanWarning, undefined, "only the pipeline command needs consent")
++    yield* service.reply({ requestID: first.request.id, reply: { scope: "session", policy: "Unknown=S" } })
++    yield* Fiber.join(first.fiber)
++    assert.equal((yield* service.ask(pipeline(folder))).effect, "allow")
++    assert.equal(yield* service.allows(pipeline(folder, 2)), false)
++    assert.equal(yield* service.allows(input(id, "read", [folder + "file.out"])), true)
++    assert.equal(yield* service.allows(input(id, "read", ["X:/extbins/opencode/other/file.out"])), false)
++    assert.deepEqual(yield* service.list(), [])
++    const system = "X:/Program Files/tools/"
++    const scan = yield* pending(service, pipeline(system))
++    assert.equal(scan.request.metadata.driveScanKind, "protected")
++    assert.equal(scan.request.metadata.driveScanWarning, "Protected folder scan: D:\\work -> X:\\Program Files\\tools (Get-ChildItem, recursive)")
 +    assert.match(scan.request.metadata.driveScanFolders, /^[a-f0-9]{64}$/)
 +    assert.equal(scan.request.metadata.driveScanPipeline, true)
 +    assert.equal((yield* service.reply({ requestID: scan.request.id, reply: { scope: "session", policy: "Command+Scan=SEA" } })
 +      .pipe(Effect.flip))._tag, "Permission.InvalidPolicyError")
 +    yield* service.reply({ requestID: scan.request.id, reply: { scope: "session", policy: "Folder=SEA" } })
 +    yield* Fiber.join(scan.fiber)
-+    assert.equal(yield* service.allows(pipeline(folder)), true)
-+    assert.equal(yield* service.allows(pipeline(folder, 2)), false, "no new pipeline execution grant")
-+    assert.equal(yield* service.allows(input(id, "read", [folder + "file.out"])), false)
++    assert.equal(yield* service.allows(pipeline(system)), true)
++    assert.equal(yield* service.allows(pipeline(system, 2)), false, "no new pipeline execution grant")
++    assert.equal(yield* service.allows(input(id, "read", [system + "file.out"])), false)
 +    const local = yield* pending(service, shell("git status"))
 +    yield* service.reply({ requestID: local.request.id, reply: { scope: "session", policy: "Unknown=All" } })
 +    yield* Fiber.join(local.fiber)
-+    assert.equal(yield* service.allows(pipeline(folder, 2)), true, "separate command consent plus the same folder")
-+    assert.equal(yield* service.allows(pipeline("X:/extbins/opencode/other/")), false)
-+    assert.equal(yield* service.allows(pipeline("X:/extbins/opencode/")), false)
++    assert.equal(yield* service.allows(pipeline(folder, 2)), true)
++    assert.equal(yield* service.allows(pipeline(system, 2)), true, "separate command consent plus the same protected folder")
++    assert.equal(yield* service.allows(pipeline("X:/Program Files/other/")), false)
++    assert.equal(yield* service.allows(pipeline("X:/Program Files/")), false)
 +    const root = yield* pending(service, pipeline("X:/"))
 +    assert.equal(root.request.metadata.driveScanWarning, "Whole-drive scan: D:\\work -> X:\\ (Get-ChildItem, recursive)")
 +    assert.equal(root.request.metadata.required, true)
@@ -15042,16 +15276,16 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +    metadata: { filesystemEffects: "unknown", unknownCommand: command, unknownCwd: "D:/work",
 +      unknownShell: "pwsh", unknownLookup: "lookup1", ...metadata },
 +  })
-+  const first = shell("inventory --search-root=C:/docs --pattern alpha")
-+  const changed = shell("inventory --search-root=C:/docs/ --pattern beta")
++  const first = shell("inventory --search-root=C:/Windows/docs --pattern alpha")
++  const changed = shell("inventory --search-root=C:/Windows/docs/ --pattern beta")
 +  const local = shell("inventory --search-root=D:/work/src")
 +  await run(Effect.gen(function* () {
 +    const service = yield* Permission.Service
 +    const item = yield* pending(service, first)
-+    assert.match(item.request.message, /Command and drive scan approval required/)
++    assert.match(item.request.message, /Command and protected folder approval required/)
 +    assert.match(item.request.metadata.driveScanFolders, /^[a-f0-9]{64}$/)
 +    const queued = yield* service.ask(changed)
-+    const different = yield* service.ask(shell("inventory --search-root=C:/other --pattern alpha"))
++    const different = yield* service.ask(shell("inventory --search-root=C:/Windows/other --pattern alpha"))
 +    assert.equal(queued.effect, "ask")
 +    assert.equal(different.effect, "ask")
 +    yield* service.reply({ requestID: item.request.id, reply: { scope: "session", policy: "Command+Scan=SEA" } })
@@ -15067,13 +15301,13 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +    const service = yield* Permission.Service
 +    assert.equal(yield* service.allows(changed), true)
 +    for (const value of [
-+      ...["inventory --search-root=Y:/docs", "inventory --root=C:/docs --root=X:/data",
-+        "inventory --root=C:/other", "inventory --root=C:/docs-old", "inventory --root=C:/docs --root=C:/other",
-+        "inventory --root=C:/docs --root=$unknown", "inventory --root=$unknown", "inventory --root=C:/",
-+        "inventory --root=C:/docs; Move-Item a b", "different --search-root=C:/docs"].map(command => shell(command)),
++      ...["inventory --search-root=Y:/Windows/docs", "inventory --root=C:/Windows/docs --root=X:/data",
++        "inventory --root=C:/Windows/other", "inventory --root=C:/Windows/docs-old", "inventory --root=C:/Windows/docs --root=C:/other",
++        "inventory --root=C:/Windows/docs --root=$unknown", "inventory --root=$unknown", "inventory --root=C:/",
++        "inventory --root=C:/Windows/docs; Move-Item a b", "different --search-root=C:/Windows/docs"].map(command => shell(command)),
 +      shell(changed.resources[0], { unknownLookup: "lookup2" }),
 +      shell(changed.resources[0], { unknownCwd: "D:/other" }), { ...changed, sessionID: "ses_child_scan" },
-+      input(id, "read", ["C:/docs/a.txt"]), input(id, "read", ["C:/other/a.txt"]), input(id, "update", ["C:/docs/a.txt"]),
++      input(id, "read", ["C:/Windows/docs/a.txt"]), input(id, "read", ["C:/other/a.txt"]), input(id, "update", ["C:/Windows/docs/a.txt"]),
 +    ]) assert.equal(yield* service.allows(value), false, JSON.stringify(value))
 +    const session = isolated.records.get(id)
 +    const both = session.permissions
@@ -15138,25 +15372,26 @@ index 0000000000000000000000000000000000000000..d756601a5b9a5c8fb27ef2a72ccd7532
 +  }), isolated)
 +})
 +
-+test("numbered CRUD binds only server-displayed directories and leaves the drive warning pending", async () => {
++test("numbered recursive CRUD settles a multi-drive project read without a scan reply", async () => {
 +  const isolated = fixture(SessionTable, EventSequenceTable)
 +  const id = "ses_indexed"
 +  isolated.add(id)
 +  const paths = ["X:/one", "Y:/two"]
 +  await run(Effect.gen(function* () {
 +    const service = yield* Permission.Service
-+    const item = yield* pending(service, { ...input(id, "read", paths), access: "listing", directories: paths })
++    const scan = { ...input(id, "read", paths), directories: paths, metadata: { filesystemReadScope: "recursive" } }
++    const item = yield* pending(service, scan)
 +    const apply = policy => service.reply({ requestID: item.request.id, reply: { scope: "session", policy } })
-+    for (const policy of ["0:R=S", "3:R=S", "1:R=S U=S", "1:U=S 1:U=D", "2:R=1", "D:/other:R=S"])
++    assert.equal(item.request.metadata.driveScanWarning, undefined)
++    for (const policy of ["0:R=S", "3:R=S", "1:R=S U=S", "1:U=S 1:U=D", "D:/other:R=S"])
 +      assert.equal((yield* apply(policy).pipe(Effect.flip))._tag, "Permission.InvalidPolicyError")
 +    yield* apply("1:R=S* 1:U=D 2:U=S* 2:R=S*")
-+    assert.equal((yield* service.get(item.request.id)).id, item.request.id)
++    yield* Fiber.join(item.fiber)
++    assert.deepEqual(yield* service.list(), [])
 +    assert.equal((yield* service.ask(input(id, "update", ["X:/one/a"]))).effect, "deny")
 +    assert.equal((yield* service.ask(input(id, "update", ["Y:/two/a"]))).effect, "allow")
 +    assert.equal(yield* service.allows(input(id, "update", ["Y:/other/a"])), false)
-+    yield* apply(" s ")
-+    yield* Fiber.join(item.fiber)
-+    assert.equal(yield* service.allows({ ...input(id, "read", paths), access: "listing", directories: paths }), true)
++    assert.equal(yield* service.allows(scan), true)
 +  }), isolated)
 +})
 +
@@ -18128,10 +18363,10 @@ index 0000000000000000000000000000000000000000..fea62a78fb90a02ceed9702cdd7ef397
 +}
 diff --git a/packages/core/src/personalize/drive-scan.ts b/packages/core/src/personalize/drive-scan.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a8709dce776
+index 0000000000000000000000000000000000000000..046e19215e60bcb2a5a127f4c57f8517398b724e
 --- /dev/null
 +++ b/packages/core/src/personalize/drive-scan.ts
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,425 @@
 +import path from "node:path"
 +import { readFileSync } from "node:fs"
 +import type { Facts, RequestLike } from "@opencode/schema/personalize/permission-policy"
@@ -18303,23 +18538,33 @@ index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a87
 +// The stock lexer already supplied the file, pattern and traversal roles for
 +// these stages. Do not feed their argv back into the opaque script heuristic.
 +function residualScript(command: string, covered: Set<string>) {
-+  if (!covered.size) return command
-+  if (covered.has(command.trim())) return ""
++  const stages = new Set<string>()
++  if (!covered.size) return { residual: command, stages }
++  if (covered.has(command.trim())) {
++    stages.add(command.trim())
++    return { residual: "", stages }
++  }
 +  let result = ""
 +  for (const { start, end, incomplete } of powerShellParts(command, true)) {
 +    const part = command.slice(start, end)
 +    if (start) result += command[start - 1]
 +    if (incomplete || !covered.has(part.trim())) result += part
++    else stages.add(part.trim())
 +  }
-+  return result
++  return { residual: result, stages }
 +}
 +
-+function shellTargets(command: string, shell: string, cwd: string, keyword: string | undefined,
-+  check: (target: string, recursive?: boolean, operation?: string) => void, analysis: ReturnType<typeof shellReads>) {
++type ScanScope = "listing" | "recursive"
++type CheckTarget = (target: string, scope?: ScanScope, operation?: string, classified?: boolean) => void
++
++function shellTargets(command: string, shell: string, cwd: string, keyword: string | undefined, stages: Set<string>,
++  check: CheckTarget, analysis: ReturnType<typeof shellReads>) {
 +  const program = path.win32.basename(shell).toLowerCase().replace(/\.exe$/, "")
 +  const { reads, unresolved: dynamic } = analysis
 +  for (const read of reads) {
-+    if (read.scope !== "content") check(absolute(read.path, cwd), read.scope === "recursive", read.operation)
++    if (read.scope === "content") continue
++    // An embedded script can contain additional operations outside this argv.
++    check(absolute(read.path, cwd), read.scope, read.operation, stages.has(read.resource))
 +  }
 +  const commands = analysis.commands.filter(part => !analysis.classified.has(part.resource))
 +  if (!keyword && !/[\\/]\*\*|[a-z]:[\\/][^\s]*[*?]/i.test(command)) {
@@ -18360,7 +18605,7 @@ index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a87
 +      if (linuxPath(cwd) || args.includes("--files") ||
 +          /^(?:[a-z]:|[\\/]|\.\.?(?:[\\/]|$))|[\\/]\.\.(?:[\\/]|$)/i.test(file)) {
 +        explicit = true
-+        check(target(file), recursive, name)
++        check(target(file), recursive ? "recursive" : undefined, name)
 +        operands++
 +      }
 +    }
@@ -18368,7 +18613,7 @@ index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a87
 +    // and `find -type f`. Conversely `rg --files src` excludes sibling mounts.
 +    const patternOnly = /^(?:rg|ripgrep|grep|fd|fdfind)$/i.test(name) &&
 +      !args.includes("--files") && !args.includes("-e") && operands === 1
-+    if (recursive && (!operands || patternOnly || (name === "find" && args[0]?.startsWith("-")))) check(cwd, true, name)
++    if (recursive && (!operands || patternOnly || (name === "find" && args[0]?.startsWith("-")))) check(cwd, "recursive", name)
 +    // A simple parsed argv already distinguishes the executable from its
 +    // operands and preserves spaces in quoted paths. Don't split it again.
 +    if (linuxPath(cwd) && commands.length === 1 && !/[$`;&|<>()\r\n]/.test(command) &&
@@ -18409,7 +18654,7 @@ index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a87
 +    .replace(/\.replace\(\s*(['"])[\\/]\1\s*,\s*(['"])[\\/]\2\s*\)/gi, "") : command
 +  if (/(?:^|[\s"'(])[/\\](?=$|[\s"')*])/.test(roots)) check(absolute("/", cwd))
 +  else if (!explicit && !unresolved && !reads.some(read => read.scope !== "content"))
-+    check(cwd, false, `${operation} working directory`)
++    check(cwd, undefined, `${operation} working directory`)
 +  if (!analysis.commands.length && (/^(?:powershell|pwsh)$/.test(program) ? dynamicScan(command) : /[$`]|%[^%]+%/.test(command)))
 +    unresolved ??= `dynamic path (${operation}; unresolved drive)`
 +  return unresolved
@@ -18417,6 +18662,17 @@ index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a87
 +
 +function displayPath(file: string) {
 +  return /^(?:[a-z]:\/|\/\/)/i.test(file) ? file.replaceAll("/", "\\") : file
++}
++
++// Only system trees, not a similarly named folder inside a project. Match
++// normalized components without probing a target before read authorization.
++function protectedFolder(file: string) {
++  if (/^[a-z]:\//i.test(file)) {
++    const first = file.slice(3).split("/", 1)[0]!.replace(/[ .]+$/, "")
++    return /^(?:program files(?: \(x86\))?|progra~[12]|programdata|windows|system volume information)$/i.test(first)
++  }
++  if (file.startsWith("//")) return /^\/\/[^/]+\/(?:admin|[a-z])\$(?:\/|$)/i.test(file)
++  return linuxPath(file) && /^\/(?:proc|sys|dev|etc)(?:\/|$)/.test(file)
 +}
 +
 +export function driveScan(directory: string, input: RequestLike & { [shellAnalysis]?: ReturnType<typeof shellReads> }, facts?: Facts) {
@@ -18438,25 +18694,33 @@ index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a87
 +  const program = String(input.metadata?.unknownShell ?? "powershell")
 +  let operation = facts?.access === "listing" ? "directory listing" : input.action
 +  let cross = false
++  let protectedTarget = false
 +  let whole = false
 +  let resolvedOperands = false
 +  let pipeline = false
 +  let unresolved: string | undefined
-+  const check = (file: string, recursive = false, action?: string) => {
++  const check: CheckTarget = (file, scope, action, classified = false) => {
 +    if (mounts === undefined && linuxPath(source)) mounts = linuxMounts(identities)
 +    origin ??= volume(source, mounts)
 +    const drive = volume(file, mounts)
 +    const root = file.slice(drive === "/" ? 0 : drive.length)
-+    const reason = `${action ?? operation}${recursive ? ", recursive" : ""}`
++    const atRoot = root === "" || /^\/(?:\*.*)?$/.test(root)
++    const recursive = scope === "recursive"
 +    if (shell && action) folders.add(JSON.stringify([file, action, recursive]))
++    const sensitive = protectedFolder(file)
++    const children = recursive && mounts ? mounts.filter(point => point.startsWith(file + "/")) : []
++    // A resolved folder already goes through external access and scoped CRUD.
++    // Recursion requires a recursive read grant, not a second scan grant.
++    // A traversal entering a child mount still reaches a volume root.
++    if (classified && !atRoot && !sensitive && !children.length && mounts !== null) return
++    const reason = `${action ?? operation}${recursive ? ", recursive" : ""}`
 +    boundaries.add(origin)
 +    boundaries.add(drive)
 +    // A second target on another volume cannot downgrade an entire root.
-+    const atRoot = root === "" || /^\/(?:\*.*)?$/.test(root)
 +    if (atRoot) whole = true
-+    const children = recursive && mounts ? mounts.filter(point => point.startsWith(file + "/")) : []
 +    for (const child of children) boundaries.add(child)
-+    if (drive !== origin) cross = true
++    if (sensitive) protectedTarget = true
++    else if (drive !== origin) cross = true
 +    else if (!atRoot) {
 +      // A recursive search may enter a child mount even when it starts
 +      // on the project volume. A plain directory listing does not.
@@ -18469,7 +18733,7 @@ index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a87
 +      }
 +      return
 +    }
-+    // Volume identity decides policy. Keep the actual target for the prompt.
++    // Keep the actual target for the prompt.
 +    // The raw script fallback may match only the first word of a quoted path.
 +    if (!action && shell && (destinations.has(file) || partials.has(file))) return
 +    const space = file.indexOf(" ")
@@ -18482,7 +18746,8 @@ index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a87
 +    const cwd = typeof m?.unknownCwd === "string" ? absolute(m.unknownCwd, source) : source
 +    const script = typeof m?.unknownCommand === "string" ? m.unknownCommand : input.resources.join(" ")
 +    const analysis = input[shellAnalysis] ?? shellReads(script, program, cwd)
-+    const raw = scanText(residualScript(script, analysis.covered))
++    const { residual, stages } = residualScript(script, analysis.covered)
++    const raw = scanText(residual)
 +    const ps = /^(?:powershell|pwsh)(?:\.exe)?$/i.test(path.win32.basename(program))
 +    const command = ps ? powerShellScanText(powerShellStdin(raw)) : raw
 +    const keyword = scanOperation(command)
@@ -18497,27 +18762,28 @@ index 0000000000000000000000000000000000000000..1fa25d2aa3467e587288180475358a87
 +        /^\s*(?:select-object|sort-object|format-table|format-list|out-string|measure-object)(?:\s+[-\w.,*]+)*\s*$/i.test(part) ||
 +        /^\s*(?:where-object|foreach-object)\s*\{\s*\$_(?:\.\w+)+(?:\s+-(?:eq|ne|gt|lt|ge|le|like|match)\s+(?:\d+|'[^']*'|"[^"$`]*"))?\s*\}\s*$/i.test(part))
 +    resolvedOperands = (!command.trim() || known) && analysis.reads.some(read => read.scope !== "content")
-+    unresolved = shellTargets(command, program, cwd, keyword, check, analysis) ?? unresolved
++    unresolved = shellTargets(command, program, cwd, keyword, stages, check, analysis) ?? unresolved
 +  } else {
-+    for (const target of facts!.paths) check(absolute(target, source), input.metadata?.filesystemReadScope === "recursive")
++    const scope = input.metadata?.filesystemReadScope === "recursive" ? "recursive" : "listing"
++    for (const target of facts!.paths) check(absolute(target, source), scope, undefined, true)
 +  }
 +  if (mounts === null) unresolved ??= "unresolved drive: mount table unavailable"
 +  if (!destinations.size && !unresolved) return
-+  const kind = whole ? "Whole-drive" : cross ? "Cross-drive" : "Possible cross-drive"
++  const kind = whole ? "Whole-drive" : protectedTarget ? "Protected folder" : cross ? "Cross-drive" : "Possible cross-drive"
 +  const triggers = [...destinations].map(([file, reason]) => `${displayPath(file)} (${reason})`)
 +  if (unresolved) triggers.push(unresolved)
 +  const warning = `${kind} scan: ${displayPath(source)} -> ${triggers.join("; ")}`
 +  // Reveal control and direction-changing characters without executing them.
 +  const volumes = [...boundaries].sort().map(root => [root, identities.get(root)])
 +  return {
-+    kind: whole ? "whole" as const : cross ? "cross" as const : "possible" as const,
++    kind: whole ? "whole" as const : protectedTarget ? "protected" as const : cross ? "cross" as const : "possible" as const,
 +    warning: warning.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
 +      char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`),
 +    // The caller hashes raw identities; escaped presentation is not a key.
 +    boundary: [source, [...destinations], unresolved, volumes],
 +    // Bind to actual folders, operation and mount identities, not a whole
 +    // volume. Pattern changes are fine; a sibling or parent is a new scan.
-+    folderBoundary: resolvedOperands && cross && !whole && !unresolved
++    folderBoundary: resolvedOperands && (protectedTarget || cross) && !whole && !unresolved
 +      ? [source, volumes, [...folders].sort()] : undefined,
 +    pipeline,
 +  }
@@ -18597,10 +18863,10 @@ index 0000000000000000000000000000000000000000..c968b9d5f80e022264e844b69d31d7cc
 +}
 diff --git a/packages/core/src/personalize/shell-reads.ts b/packages/core/src/personalize/shell-reads.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..507af1001c7f6abde311b310cbd673b0080a3116
+index 0000000000000000000000000000000000000000..25c0dee70a015e5c1b95c896b652920afe2653a3
 --- /dev/null
 +++ b/packages/core/src/personalize/shell-reads.ts
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,256 @@
 +import path from "node:path"
 +import { scan, scanPowerShell } from "../shell/scan.js"
 +
@@ -18611,7 +18877,7 @@ index 0000000000000000000000000000000000000000..507af1001c7f6abde311b310cbd673b0
 +export const shellAnalysis = Symbol("shell read analysis")
 +
 +type Scope = "recursive" | "listing" | "content"
-+type Read = { path: string; scope: Scope; operation: string }
++type Read = { path: string; scope: Scope; operation: string; resource: string }
 +
 +// Describe argv grammars, not approval rules. Unrecognised programs can also
 +// expose their inputs through named roots or traversal switches. Recognising
@@ -18641,10 +18907,20 @@ index 0000000000000000000000000000000000000000..507af1001c7f6abde311b310cbd673b0
 +  const select = /^(?:sls|select-string)$/i.test(name)
 +  const fd = /^(?:fd|fdfind)$/i.test(name)
 +  const grep = /^(?:[efrz]?grep|findstr)$/i.test(name)
++  // A PowerShell switch such as -ReadOnly isn't a Unix option bundle.
++  // Bare ls/dir can also be native tools, even when launched from pwsh.
++  const psListing = ps && /^(?:get-childitem|gci|dir|ls)$/i.test(name)
++  const nativeListing = listing && (!psListing || /^(?:ls|dir)$/i.test(name))
++  const psRecurse = /^-r(?:e|ec|ecu|ecur|ecurs|ecurse)?(?::(?!\$false$).*)?$/i
++  const psDepth = /^-dep(?:t|th)?(?::.*)?$/i
 +  const recursive = generic || tree || (!content && !select && recurse) || (pattern && !grep && !select) ||
-+    flags.some(arg => ((listing || grep) && /^-[A-Za-z]*R[A-Za-z]*$/.test(arg)) || (grep && /^-[A-Za-z]*r[A-Za-z]*$/.test(arg)) ||
-+      (listing && ps && /^-r(?:e)?$/i.test(arg)) ||
-+      /^(?:dir|findstr)$/i.test(name) && /^\/s$/i.test(arg))
++    flags.some(arg => {
++      if (psListing && (psRecurse.test(arg) || psDepth.test(arg))) return true
++      if (psListing && /^-(?:readonly|directory|force|filter|erroraction)$/i.test(arg)) return false
++      if (nativeListing && /^-[A-Za-z]*R[A-Za-z]*$/.test(arg)) return true
++      if (grep && /^-[a-z]*r[a-z]*$/i.test(arg)) return true
++      return /^(?:dir|findstr)$/i.test(name) && /^\/s$/i.test(arg)
++    })
 +  if (/^where$/i.test(name) && listing)
 +    return { scope: "recursive" as const, roots: [args[args.findIndex(arg => /^\/r$/i.test(arg)) + 1] ?? ""], files: [], generic }
 +  const scope: Scope = recursive ? "recursive" : listing ? "listing" : "content"
@@ -18663,6 +18939,10 @@ index 0000000000000000000000000000000000000000..507af1001c7f6abde311b310cbd673b0
 +      if (/^robocopy$/i.test(name) && positional.length) break // source only
 +      const root = rootOption.exec(arg)
 +      if (root) { roots.push(root[1] ?? args[++i] ?? ""); continue }
++      if (psListing && psDepth.test(arg)) {
++        if (!arg.includes(":") || arg.endsWith(":")) i++
++        continue
++      }
 +      if (pattern && (/^(?:--regexp|--pattern|-e)$/.test(arg) && !fd || select && /^-(?:pattern|patt?)$/i.test(arg))) {
 +        needsPattern = false
 +        i++
@@ -18802,7 +19082,7 @@ index 0000000000000000000000000000000000000000..507af1001c7f6abde311b310cbd673b0
 +      base = directory.length === 1 ? resolve(directory[0]!) : undefined
 +      continue
 +    }
-+    const inputs = operands(name, args, ps)
++    const inputs = operands(name, args, ps && !/\.exe$/i.test(words[index] ?? ""))
 +    if (!inputs) continue
 +    classified.add(resource)
 +    // Only remove a complete argv from the script fallback. A nested script,
@@ -18832,7 +19112,7 @@ index 0000000000000000000000000000000000000000..507af1001c7f6abde311b310cbd673b0
 +        unresolved = `${variable ?? "dynamic path"} (${name}; unresolved drive)`
 +        return
 +      }
-+      reads.push({ path: file, scope, operation: name })
++      reads.push({ path: file, scope, operation: name, resource })
 +    }
 +    for (const root of inputs.roots) {
 +      const array = ps && arrayPaths.test(name) &&
@@ -18843,6 +19123,134 @@ index 0000000000000000000000000000000000000000..507af1001c7f6abde311b310cbd673b0
 +  }
 +  return { reads, unresolved, classified, covered, commands }
 +}
+diff --git a/packages/tui/src/personalize/active-directory.tsx b/packages/tui/src/personalize/active-directory.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..5634c8c765dd7c6fdf5e2a6f921639980022968c
+--- /dev/null
++++ b/packages/tui/src/personalize/active-directory.tsx
+@@ -0,0 +1,46 @@
++/** @jsxImportSource @opentui/solid */
++import { Plugin } from "@opencode/plugin/tui"
++import type { BoxRenderable } from "@opentui/core"
++import { createMemo, createSignal, Show } from "solid-js"
++import { truncateFilePath } from "../ui/file-path"
++
++const prefix = "cd>"
++const limit = 30
++
++export const activeDirectory = Plugin.define({
++  id: "opencode.personalize.active-directory",
++  setup(context) {
++    context.ui.slot({
++      append: "prompt.footer.status",
++      render(props) {
++        const [width, setWidth] = createSignal(limit)
++        const directory = createMemo(() => {
++          const id = props.sessionID
++          if (!id || context.data.session.status(id) !== "running") return
++          const path = context.data.session.get(id)?.location.directory
++          if (!path) return
++          const clean = path.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, "�")
++          return /^(?:[a-z]:[\\/]|\\\\)/i.test(clean) ? clean.replaceAll("\\", "/") : clean
++        })
++        // The stock footer owns interrupt, usage and the clickable idle path.
++        // Size the running label from spare space, not the terminal width.
++        return (
++          <Show when={directory()}>
++            {(path) => (
++              <box
++                flexBasis={0} flexGrow={limit} maxWidth={limit} minWidth={0}
++                onSizeChange={function (this: BoxRenderable) { setWidth(this.width) }}
++              >
++                <Show when={width() >= 7}>
++                  <text fg={context.theme.text.muted} wrapMode="none" truncate>
++                    {prefix + truncateFilePath(path(), width() - prefix.length)}
++                  </text>
++                </Show>
++              </box>
++            )}
++          </Show>
++        )
++      },
++    })
++  },
++})
+diff --git a/packages/tui/test/personalize-active-directory.test.tsx b/packages/tui/test/personalize-active-directory.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6ec2c5f529263a3eea9401b035d95e742039924
+--- /dev/null
++++ b/packages/tui/test/personalize-active-directory.test.tsx
+@@ -0,0 +1,70 @@
++/** @jsxImportSource @opentui/solid */
++import type { Context, SlotMap } from "@opencode/plugin/tui/context"
++import { RGBA } from "@opentui/core"
++import { testRender } from "@opentui/solid"
++import { expect, test } from "bun:test"
++import { createSignal, type JSX } from "solid-js"
++import { activeDirectory } from "../src/personalize/active-directory"
++import { stringWidth } from "../src/util/string-width"
++
++test("the running footer follows the visible session without replacing interrupt or usage", async () => {
++  const [id, select] = createSignal<string | undefined>("a")
++  const [running, setRunning] = createSignal(false)
++  const [path, move] = createSignal("C:\\sadsadasdasda")
++  let Badge!: (props: SlotMap["prompt.footer.status"]) => JSX.Element
++  activeDirectory.setup({
++    theme: { text: { muted: RGBA.fromHex("#aaaaaa") } },
++    ui: { slot(slot: { append: string; render: typeof Badge }) {
++      expect(slot.append).toBe("prompt.footer.status")
++      Badge = slot.render
++    } },
++    data: { session: {
++      status: () => running() ? "running" : "idle",
++      get: (key: string) => ({ location: { directory: key === "a" ? path() : "/other" } }),
++    } },
++  } as unknown as Context)
++  const app = await testRender(() => (
++    <box flexDirection="row" gap={2} width="100%">
++      <box flexGrow={1} flexShrink={1} minWidth={0}>
++        <text wrapMode="none">[⋯] esc again to interrupt</text>
++      </box>
++      <Badge sessionID={id()} mode="normal" showDetails />
++      <text flexShrink={0}>$1.00 ctrl+p commands</text>
++    </box>
++  ), { width: 110, height: 2 })
++  const frame = async () => {
++    await app.renderOnce()
++    await app.renderOnce()
++    const text = app.captureCharFrame()
++    expect(text).toContain("esc again to interrupt")
++    expect(text).toContain("$1.00 ctrl+p commands")
++    return text
++  }
++  try {
++    expect(await frame()).not.toContain("cd>")
++    setRunning(true)
++    app.resize(80, 2)
++    expect(await frame()).toContain("cd>C:/sadsadasdasda")
++    app.resize(110, 2)
++    move("C:\\" + "x".repeat(24))
++    expect(await frame()).toContain("cd>C:/" + "x".repeat(24))
++    move("D:\\fixture\\箱庭テストプロジェクト\\mod\\leader-verify")
++    const label = (await frame()).match(/cd>\S+/)![0]!
++    expect(label).toStartWith("cd>D:/…/")
++    expect(label).toEndWith("/leader-verify")
++    expect(stringWidth(label)).toBeLessThanOrEqual(30)
++    select("b")
++    expect(await frame()).toContain("cd>/other")
++    select(undefined)
++    expect(await frame()).not.toContain("cd>")
++    select("a")
++    app.resize(56, 2)
++    expect(await frame()).not.toContain("cd>")
++    app.resize(110, 2)
++    expect(await frame()).toContain(label)
++    setRunning(false)
++    expect(await frame()).not.toContain("cd>")
++  } finally {
++    app.renderer.destroy()
++  }
++})
 diff --git a/packages/client/src/promise/generated/types.ts b/packages/client/src/promise/generated/types.ts
 index f18c91372cda634a7bd566fc17f51d6bffa8c06f..cea40504c064a2fcbca3bb419878fe663729e75b 100644
 --- a/packages/client/src/promise/generated/types.ts

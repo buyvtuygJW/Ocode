@@ -55,6 +55,7 @@ was renamed. A source match is not a passing runtime test.
 | P06 | Preserve glob/grep request metadata and read authorization; keep MCP selection, resource and tool permission checks. Background commands require real approval IDs and terminal replies; subsequent turns still work. | B: `authorizeSearch`, MCP adapters; search and MCP tests, compiled ACP `personalize-background-permission.test.ts` |
 | P07 | `/shpreview` status/on/off is authenticated, persistent, server-wide and immediate. Default on: clean output head/tail 120 lines / 8 KiB; ordinary warnings, repeats, traces and failed commands remain verbatim up to 1 MiB. Larger recordings stay on disk with an explicit partial preview and path, never reassembled into job/history text. Off restores stock. Explicit paged reads are independent. | B: shell-preview; `lifetime-effect.test.mjs`, `Test-ShellPreview.mjs --policy` |
 | P08 | Toggle transparency via Alt+T, retain it across theme changes, preserve keybind overrides. Alt+P/Ctrl+A provider selection works in the dialog without hijacking normal inputs. | X: theme, keymap, dialog-select; `personalize-transparency-plugin.test.tsx`, theme tests |
+| P09 | While a session runs, show `cd>` and its working directory in the prompt footer. Use at most 30 columns including the prefix. Shorten long paths and hide the label if space runs out. Keep the interrupt hint, usage and clickable idle path. | B: active-directory, lifetime; `personalize-active-directory.test.tsx`, `lifetime-effect.test.mjs` |
 
 ## Service, storage and recovery
 
@@ -88,12 +89,39 @@ was renamed. A source match is not a passing runtime test.
   test must retain upstream's exact read count for that version. Validate
   indexed application on the release SHA separately from the three-point
   budget. Coverage: `tool-patch.test.ts` and rendered permission tests.
+- **2027-01-01, P09:** The running spinner used to replace the directory.
+  The new label follows the visible session, not a tool's temporary workdir.
+  Check tab changes and resizing with Escape armed. The label is display
+  only; Windows separators render as `/`. No change to Mini or `/cd`.
+- **2026-12-31, P01/P02/P04:** Full and Mini separate the exact file
+  from the policy folder and outside-access pattern for single-file patch
+  mutations. Show a move's source, destination and removal of the source;
+  keep the delete check on the source and the destination's own check.
+  See `permission-contract.test.mjs` and `personalize-permission-render.test.tsx`.
+- **2026-12-31, P01/P02/P03/P06:** Ordinary folders use read permissions,
+  including across drive letters, inside shares and below mount roots.
+  `-Recurse`, depth-limited traversal, glob and grep require recursive
+  read coverage, not another scan approval. Check each target; shallow
+  grants do not cover recursion and nested denials still win. Command
+  and external-directory authorization remain independent.
+  Drive, share and mount roots require a fresh one-time decision.
+  Protected system trees such as `Program Files` require separate consent
+  that can be scoped to the session. Keep checks for child mounts,
+  unresolved targets and opaque scripts. See `permission-contract.test.mjs`,
+  `service.node-suite.mjs` and `personalize.integration.test.ts`.
+- **2026-12-29, P02/P03/P04:** Full and Mini do not append generic
+  `Always allow` from a save pattern. Keep separately named paired patch
+  scopes. Scan Custom shows `RU=S* CD=D*` or `1:R=S* 2:U=D` before the
+  separate scan decision. PowerShell `Select-String` quoted content patterns
+  and `.Replace('\','/')` separators are not drive targets. Preserve actual
+  paths, dynamic targets and nested scans. See `permission-contract.test.mjs`,
+  `service.node-suite.mjs` and `personalize-permission-render.test.tsx`.
 - **2026-12-29, P01/P02/P03/P06:** Full and Mini offer **SEA (this scan,
   session)** on confirmed and possible cross-drive warnings. It covers
   matching queued and future requests, not arbitrary commands or paths.
   In Custom CRUD, type `SEA` alone for the same `Scan=SEA` decision.
   Do not combine it with directory rules or use it in an ordinary CRUD prompt.
-  Whole-drive, protected and mandatory decisions remain once/deny;
+  Whole-drive, private Ocode and other mandatory decisions remain once/deny;
   unattended scans stay blocked. Custom CRUD is separate: `1:R=S* 2:U=D`
   targets the numbered directories; unnumbered rules apply to all.
   Git object listings, executable locations and separator normalization
@@ -122,9 +150,9 @@ was renamed. A source match is not a passing runtime test.
   is local. Unknown mount data triggers a possible-scan warning. No target probes.
   See `drive-scan.ts`, `permission-contract.test.mjs` and
   `personalize.integration.test.ts`.
-- **2026-12-27, P01/P02/P03/P06:** Directory listings, recursive searches
-  and recognized shell scans across drives or at a drive root cannot
-  inherit ordinary saved approvals. See the Dec 29 SEA update. Full and mini
+- **2026-12-27, P01/P02/P03/P06:** Whole-drive scans cannot inherit
+  ordinary saved approvals. See the Dec 29 SEA and Dec 31 folder updates
+  for the distinction between scans and ordinary reads. Full and mini
   prompts identify the location and target drive. Unattended scans are
   denied. The guard uses lexical paths and shell syntax, not OS monitoring;
   it cannot discover every computed path or filesystem link. See
