@@ -59,6 +59,27 @@ test('bus.ts typed-commit upstream drift fails indexed preflight even when footp
   assert.throws(check, /compatibility FAILED.*FinalPERSONALIZE\.patch[\s\S]*packages\/core\/src\/bus\.ts: patch does not apply/);
 }));
 
+test('the shipped permission fixture applies across upstream mock layouts without replacing defaults', () => fixture(({ write, save, run, check }) => {
+  const file = 'packages/core/test/lib/permission.ts';
+  const base = fs.readFileSync(path.resolve(__dirname, '../../patches/FinalPERSONALIZE.patch'), 'utf8');
+  const sections = base.split(/(?=^diff --git )/m).filter(s => s.startsWith(`diff --git a/${file} b/${file}\n`));
+  assert.equal(sections.length, 1);
+  save(ORDER[0], sections[0]);
+  const header = 'import { Permission } from "@opencode/core/permission"\nimport { Effect, Layer } from "effect"\n\n';
+  const signature = 'export const permissionLayer = (overrides: Partial<Permission.Interface> = {}) =>\n';
+  // Production a3f7302e98 added forSession and expanded the previously single-line mock.
+  for (const methods of [
+    '{ close: Effect.void, nested: () => Effect.void, ...overrides }',
+    '{\n    close: Effect.void,\n    forSession: () => Effect.succeed([]),\n    nested: () => Effect.void,\n    ...overrides,\n  }',
+  ]) {
+    write(file, `${header}${signature}  Layer.mock(Permission.Service, ${methods})\n\nexport const permissionService = permissionLayer\n`);
+    run('add', file);
+    run('commit', '--quiet', '-m', 'permission mock defaults');
+    check();
+  }
+  assert.doesNotMatch(sections[0], /^[- ].*(?:Layer\.mock|forSession:|nested:)/m);
+}));
+
 test('reviewed bus rebase passes and preflight leaves caller HEAD, index and local edits untouched', () => fixture(({ upstream, write, run, check }) => {
   write('local.txt', 'staged user work\n');
   run('add', 'local.txt');
